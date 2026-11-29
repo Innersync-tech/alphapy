@@ -532,6 +532,45 @@ class Configuration(AlphaCog):
                 f"`ticketbot.escalation_role_id` reset to default by {interaction.user.mention}.",
                 interaction.guild.id,
             )
+
+    @ticketbot_group.command(
+        name="set_idle_ping_staff",
+        description="Ping the support role on idle ticket reminders (creator is always mentioned)",
+    )
+    @requires_admin()
+    @app_commands.describe(mode="on to ping the support role, off to skip the staff ping")
+    @app_commands.choices(
+        mode=[
+            app_commands.Choice(name="on", value="on"),
+            app_commands.Choice(name="off", value="off"),
+        ]
+    )
+    async def ticketbot_set_idle_ping_staff(
+        self,
+        interaction: discord.Interaction,
+        mode: app_commands.Choice[str],
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        assert interaction.guild is not None  # Guaranteed by @requires_admin()
+        enabled = mode.value == "on"
+        await self.settings.set(
+            "ticketbot",
+            "idle_ping_staff",
+            enabled,
+            interaction.guild.id,
+            interaction.user.id,
+        )
+        state = "on" if enabled else "off"
+        await interaction.followup.send(
+            f"✅ Idle staff ping set to **{state}**. The ticket creator is always mentioned.",
+            ephemeral=True,
+        )
+        await self._send_audit_log(
+            "🎟️ TicketBot",
+            f"`ticketbot.idle_ping_staff` → {enabled} by {interaction.user.mention}.",
+            interaction.guild.id,
+        )
+
     @gpt_group.command(name="show", description="Show Grok / AI settings")
     @requires_admin()
     async def gpt_show(self, interaction: discord.Interaction) -> None:

@@ -45,6 +45,7 @@ Alternatively, run the following commands in order:
 /ticketbot set_category [category]
 /ticketbot set_staff_role @Staff
 /ticketbot set_escalation_role @Moderators
+/ticketbot set_idle_ping_staff on
 ```
 
 #### Verification (AI-assisted payment checks)
@@ -125,6 +126,7 @@ Failed-parse logs use `embedwatcher.failed_parse_log_channel_id` (Dashboard Embe
 /ticketbot set_category [#category]
 /ticketbot set_staff_role [@role]
 /ticketbot set_escalation_role [@role]
+/ticketbot set_idle_ping_staff <on|off>
 ```
 
 ### Grok / AI — `/gpt`
