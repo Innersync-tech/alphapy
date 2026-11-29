@@ -3,7 +3,7 @@ import io
 import json
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Optional, cast
 
 import asyncpg
@@ -30,6 +30,44 @@ from gpt.helpers import ask_gpt
 from utils.logger import log_database_event, log_guild_action, log_with_guild, logger
 from utils.timezone import BRUSSELS_TZ
 from version import CODENAME, __version__
+
+_SECONDS_PER_DAY = 86400
+
+
+def idle_days_since(updated_at: datetime | None, now: datetime | None = None) -> int:
+    """Return whole days of inactivity since last ticket update (floor of elapsed time)."""
+    if updated_at is None:
+        return 0
+    if now is None:
+        now = datetime.now(UTC)
+    if updated_at.tzinfo is None:
+        updated_at = updated_at.replace(tzinfo=UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    elapsed = (now - updated_at).total_seconds()
+    if elapsed <= 0:
+        return 0
+    return int(elapsed // _SECONDS_PER_DAY)
+
+
+def idle_reminder_day_count(updated_at: datetime | None, idle_threshold: int, now: datetime | None = None) -> int:
+    """Idle days to show in reminders: actual elapsed days, at least the configured threshold."""
+    return max(int(idle_threshold), idle_days_since(updated_at, now=now))
+
+
+def idle_dm_description(ticket_id: int, idle_days: int, description: str | None) -> str:
+    text = description or ""
+    snippet = text[:200]
+    ellipsis = "..." if len(text) > 200 else ""
+    return (
+        f"Your ticket **#{ticket_id}** has been inactive for {idle_days} days.\n\n"
+        f"**Description:** {snippet}{ellipsis}\n\n"
+        f"Would you like to close it or keep it open?"
+    )
+
+
+def idle_channel_description(idle_days: int) -> str:
+    return f"This ticket has been inactive for {idle_days} days. Creator has been notified."
 
 
 class TicketBot(AlphaCog):
@@ -1183,15 +1221,13 @@ class TicketBot(AlphaCog):
                     if not user:
                         continue
                     
+                    idle_days = idle_reminder_day_count(ticket["updated_at"], idle_threshold)
+
                     # Send DM with reminder
                     try:
                         embed = EmbedBuilder.warning(
                             title="⏰ Ticket Idle Reminder",
-                            description=(
-                                f"Your ticket **#{ticket_id}** has been inactive for {idle_threshold} days.\n\n"
-                                f"**Description:** {ticket['description'][:200]}{'...' if len(ticket['description']) > 200 else ''}\n\n"
-                                f"Would you like to close it or keep it open?"
-                            )
+                            description=idle_dm_description(ticket_id, idle_days, ticket["description"]),
                         )
                         view = IdleTicketView(self, ticket_id, guild_id)
                         await user.send(embed=embed, view=view)
@@ -1212,7 +1248,7 @@ class TicketBot(AlphaCog):
                                     content=(support_role.mention if support_role else None),
                                     embed=EmbedBuilder.warning(
                                         title="⏰ Ticket Idle",
-                                        description=f"This ticket has been inactive for {idle_threshold} days. Creator has been notified."
+                                        description=idle_channel_description(idle_days),
                                     ),
                                     allowed_mentions=discord.AllowedMentions(roles=True)
                                 )
