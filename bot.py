@@ -226,6 +226,15 @@ settings_service.register(
         max_value=90,
     )
 )
+settings_service.register(
+    SettingDefinition(
+        scope="ticketbot",
+        key="idle_ping_staff",
+        description="Ping the support role on idle ticket reminders (default: on). Creator is always mentioned.",
+        value_type="bool",
+        default=True,
+    )
+)
 # Default model depends on LLM_PROVIDER (grok-3 for Grok, gpt-3.5-turbo for OpenAI)
 _default_llm_model = "grok-3" if getattr(config, "LLM_PROVIDER", "grok").strip().lower() == "grok" else "gpt-3.5-turbo"
 settings_service.register(

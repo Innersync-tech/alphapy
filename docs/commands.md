@@ -402,6 +402,7 @@ Failed-parse log channel (`embedwatcher.failed_parse_log_channel_id`) is Dashboa
 - `/ticketbot set_category [#category]` — Category for ticket channels
 - `/ticketbot set_staff_role [@role]` — Staff role with ticket access
 - `/ticketbot set_escalation_role [@role]` — Role for ticket escalation
+- `/ticketbot set_idle_ping_staff <on|off>` — Ping the support role on idle reminders (default on; creator is always mentioned)
 
 ---
 

@@ -488,7 +488,8 @@ Get all settings for a specific guild, organized by category.
     "staff_role_id": "987654321098765432",
     "escalation_role_id": "555666777888999000",
     "idle_days_threshold": 5,
-    "auto_close_days_threshold": 14
+    "auto_close_days_threshold": 14,
+    "idle_ping_staff": true
   },
   "verification": {
     "verified_role_id": "123456789012345678",
