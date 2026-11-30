@@ -55,6 +55,9 @@ def idle_reminder_day_count(updated_at: datetime | None, idle_threshold: int, no
     return max(int(idle_threshold), idle_days_since(updated_at, now=now))
 
 
+_IDLE_DM_TICKET_ID_RE = re.compile(r"Your ticket \*\*#(\d+)\*\*")
+
+
 def idle_dm_description(ticket_id: int, idle_days: int, description: str | None) -> str:
     text = description or ""
     snippet = text[:200]
@@ -64,6 +67,31 @@ def idle_dm_description(ticket_id: int, idle_days: int, description: str | None)
         f"**Description:** {snippet}{ellipsis}\n\n"
         f"Would you like to close it or keep it open?"
     )
+
+
+def parse_idle_ticket_id_from_embed(description: str | None) -> int | None:
+    """Read ticket id from the idle-reminder DM embed (post-restart; custom_ids stay static)."""
+    if not description:
+        return None
+    match = _IDLE_DM_TICKET_ID_RE.search(description)
+    if not match:
+        return None
+    return int(match.group(1))
+
+
+def idle_ticket_id_from_message(message: object | None) -> int | None:
+    if message is None:
+        return None
+    embeds = getattr(message, "embeds", None) or []
+    try:
+        embed_list = list(embeds)
+    except TypeError:
+        return None
+    for embed in embed_list:
+        parsed = parse_idle_ticket_id_from_embed(getattr(embed, "description", None))
+        if parsed:
+            return parsed
+    return None
 
 
 def idle_channel_description(idle_days: int, *, creator_dm_succeeded: bool) -> str:
@@ -117,6 +145,10 @@ class TicketBot(AlphaCog):
             self.bot.add_view(TicketActionView(self.bot, ticket_id=0, cog=self, timeout=None))
         except Exception as e:
             logger.warning(f"⚠️ TicketBot: could not register TicketActionView: {e}")
+        try:
+            self.bot.add_view(IdleTicketView(self, ticket_id=0, guild_id=0, timeout=None))
+        except Exception as e:
+            logger.warning(f"⚠️ TicketBot: could not register IdleTicketView: {e}")
 
         # Note: check_idle_tickets task will be started in cog_load hook
 
@@ -1445,6 +1477,38 @@ async def lookup_ticket_id_by_channel(
     return None
 
 
+async def lookup_ticket_id_and_guild_for_user(
+    db: asyncpg.Pool | None,
+    ticket_id: int,
+    user_id: int,
+) -> tuple[int, int] | None:
+    """Return ``(id, guild_id)`` when this user owns the ticket (idle DM post-restart)."""
+    if not is_pool_healthy(db):
+        return None
+    try:
+        async with acquire_safe(db) as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT id, guild_id FROM support_tickets
+                WHERE id = $1 AND user_id = $2
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                int(ticket_id),
+                int(user_id),
+            )
+        if row:
+            return int(row["id"]), int(row["guild_id"])
+    except Exception as e:
+        logger.warning(
+            "IdleTicketView: could not resolve ticket %s for user %s: %s",
+            ticket_id,
+            user_id,
+            e,
+        )
+    return None
+
+
 class TicketActionView(discord.ui.View):
     def __init__(self, bot: commands.Bot, ticket_id: int, support_role_id: int | None = None, cog: Optional["TicketBot"] = None, timeout: float | None = None):
         super().__init__(timeout=timeout)
@@ -2102,21 +2166,57 @@ class TicketOpenView(discord.ui.View):
 
 
 class IdleTicketView(discord.ui.View):
-    """View for idle ticket reminder with Close/Keep Open buttons."""
-    def __init__(self, cog: TicketBot, ticket_id: int, guild_id: int):
-        super().__init__(timeout=604800)  # 7 days timeout
+    """Idle-reminder Close / Keep Open buttons (DMs). Existing custom_ids stay static."""
+
+    def __init__(
+        self,
+        cog: TicketBot,
+        ticket_id: int = 0,
+        guild_id: int = 0,
+        *,
+        timeout: float | None = 604800,
+    ):
+        super().__init__(timeout=timeout)
         self.cog = cog
-        self.ticket_id = ticket_id
-        self.guild_id = guild_id
+        # 0 = process-wide persistent template; resolve from the DM embed after restart.
+        self.ticket_id = int(ticket_id) if ticket_id else 0
+        self.guild_id = int(guild_id) if guild_id else 0
+
+    async def resolve_idle_target(self, interaction: discord.Interaction) -> tuple[int, int] | None:
+        """Return ``(ticket_id, guild_id)``. Never writes the lookup onto this instance."""
+        if self.ticket_id and self.guild_id:
+            return int(self.ticket_id), int(self.guild_id)
+        ticket_id = idle_ticket_id_from_message(getattr(interaction, "message", None))
+        if not ticket_id:
+            channel_id = getattr(interaction.channel, "id", None)
+            guild_id = interaction.guild.id if interaction.guild else None
+            if channel_id:
+                ticket_id = await lookup_ticket_id_by_channel(self.cog.db, int(channel_id), guild_id)
+        if not ticket_id:
+            return None
+        return await lookup_ticket_id_and_guild_for_user(
+            self.cog.db, int(ticket_id), int(interaction.user.id)
+        )
+
+    async def _prepare_idle_action(self, interaction: discord.Interaction) -> tuple[int, int] | None:
+        if not is_pool_healthy(self.cog.db):
+            await interaction.response.send_message("❌ Database not connected.", ephemeral=True)
+            return None
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True)
+        resolved = await self.resolve_idle_target(interaction)
+        if resolved is None:
+            await interaction.followup.send("❌ Ticket not found.", ephemeral=True)
+            return None
+        return resolved
 
     @discord.ui.button(label="Close Ticket", style=discord.ButtonStyle.danger, custom_id="idle_close")
     async def close_ticket(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not is_pool_healthy(self.cog.db):
-            await interaction.response.send_message("❌ Database not connected.", ephemeral=True)
+        resolved = await self._prepare_idle_action(interaction)
+        if resolved is None:
             return
-        
+        ticket_id, guild_id = resolved
         try:
-            # Update ticket status
             async with acquire_safe(self.cog.db) as conn:
                 await conn.execute(
                     """
@@ -2124,32 +2224,30 @@ class IdleTicketView(discord.ui.View):
                     SET status = 'closed', updated_at = NOW()
                     WHERE id = $1 AND guild_id = $2
                     """,
-                    self.ticket_id, self.guild_id
+                    ticket_id, guild_id
                 )
-            
-            await interaction.response.send_message(
-                f"✅ Ticket #{self.ticket_id} has been closed.",
+
+            await interaction.followup.send(
+                f"✅ Ticket #{ticket_id} has been closed.",
                 ephemeral=True
             )
-            
-            # Log
+
             await self.cog.send_log_embed(
                 title="🔒 Ticket closed (idle reminder)",
-                description=f"ID: {self.ticket_id}\nClosed by: {interaction.user.mention}",
+                description=f"ID: {ticket_id}\nClosed by: {interaction.user.mention}",
                 level="info",
-                guild_id=self.guild_id,
+                guild_id=guild_id,
             )
         except Exception as e:
-            await interaction.response.send_message(f"❌ Failed to close ticket: {e}", ephemeral=True)
+            await interaction.followup.send(f"❌ Failed to close ticket: {e}", ephemeral=True)
 
     @discord.ui.button(label="Keep Open", style=discord.ButtonStyle.secondary, custom_id="idle_keep")
     async def keep_open(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not is_pool_healthy(self.cog.db):
-            await interaction.response.send_message("❌ Database not connected.", ephemeral=True)
+        resolved = await self._prepare_idle_action(interaction)
+        if resolved is None:
             return
-        
+        ticket_id, guild_id = resolved
         try:
-            # Update updated_at to reset idle timer
             async with acquire_safe(self.cog.db) as conn:
                 await conn.execute(
                     """
@@ -2157,15 +2255,15 @@ class IdleTicketView(discord.ui.View):
                     SET updated_at = NOW()
                     WHERE id = $1 AND guild_id = $2
                     """,
-                    self.ticket_id, self.guild_id
+                    ticket_id, guild_id
                 )
-            
-            await interaction.response.send_message(
-                f"✅ Ticket #{self.ticket_id} will remain open. The idle timer has been reset.",
+
+            await interaction.followup.send(
+                f"✅ Ticket #{ticket_id} will remain open. The idle timer has been reset.",
                 ephemeral=True
             )
         except Exception as e:
-            await interaction.response.send_message(f"❌ Failed to update ticket: {e}", ephemeral=True)
+            await interaction.followup.send(f"❌ Failed to update ticket: {e}", ephemeral=True)
 
 
 async def setup(bot: commands.Bot):

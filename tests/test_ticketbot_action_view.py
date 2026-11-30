@@ -8,7 +8,15 @@ import discord
 import pytest
 from discord.ui.view import ViewStore
 
-from cogs.ticketbot import TicketActionView, TicketBot, TicketOpenView, lookup_ticket_id_by_channel
+from cogs.ticketbot import (
+    IdleTicketView,
+    TicketActionView,
+    TicketBot,
+    TicketOpenView,
+    idle_dm_description,
+    lookup_ticket_id_and_guild_for_user,
+    lookup_ticket_id_by_channel,
+)
 
 EXPECTED_ACTION_CUSTOM_IDS = {
     "ticket_claim_btn",
@@ -73,7 +81,7 @@ def _staff_interaction(*, channel_id: int = 888, guild_id: int = 11) -> MagicMoc
     return interaction
 
 
-def test_ticketbot_registers_one_persistent_action_view() -> None:
+def test_ticketbot_registers_persistent_ticket_views() -> None:
     bot = _bot()
     TicketBot(bot)
 
@@ -86,6 +94,14 @@ def test_ticketbot_registers_one_persistent_action_view() -> None:
     assert persistent.timeout is None
     assert persistent.ticket_id == 0
     assert {child.custom_id for child in persistent.children} == EXPECTED_ACTION_CUSTOM_IDS
+
+    idle_views = [view for view in registered if isinstance(view, IdleTicketView)]
+    assert len(idle_views) == 1
+    idle = idle_views[0]
+    assert idle.timeout is None
+    assert idle.ticket_id == 0
+    assert idle.guild_id == 0
+    assert {child.custom_id for child in idle.children} == {"idle_close", "idle_keep"}
 
 
 def test_action_view_keeps_existing_static_custom_ids() -> None:
@@ -417,3 +433,154 @@ async def test_prepare_reports_missing_ticket_after_restart() -> None:
     interaction.followup.send.assert_awaited()
     assert "Ticket not found" in interaction.followup.send.await_args.args[0]
     conn.execute.assert_not_called()
+
+
+def test_idle_sent_view_keeps_seven_day_timeout_and_static_ids() -> None:
+    view = IdleTicketView(MagicMock(), 38, 11)
+    assert view.timeout == 604800
+    assert view.ticket_id == 38
+    assert view.guild_id == 11
+    assert {child.custom_id for child in view.children} == {"idle_close", "idle_keep"}
+
+
+def test_idle_viewstore_dispatch_after_simulated_restart() -> None:
+    store = ViewStore(MagicMock())
+    cog = MagicMock()
+    persistent = IdleTicketView(cog, ticket_id=0, guild_id=0, timeout=None)
+    store.add_view(persistent)
+    live = IdleTicketView(cog, ticket_id=42, guild_id=11, timeout=None)
+    store.add_view(live, message_id=888)
+
+    same_process = _store_lookup(store, "idle_close", message_id=888)
+    assert same_process is not None
+    assert same_process.view is live
+    assert same_process.view.ticket_id == 42
+
+    after_restart = _store_lookup(store, "idle_keep", message_id=321)
+    assert after_restart is not None
+    assert after_restart.view is persistent
+    assert after_restart.view.ticket_id == 0
+    assert after_restart.view.guild_id == 0
+
+
+def _idle_dm_interaction(*, ticket_id: int = 77, user_id: int = 42) -> MagicMock:
+    interaction = MagicMock()
+    interaction.user.id = user_id
+    interaction.user.mention = f"<@{user_id}>"
+    interaction.guild = None
+    interaction.channel = MagicMock()
+    interaction.channel.id = 9_000_001
+    embed = MagicMock()
+    embed.description = idle_dm_description(ticket_id, 5, "Need help")
+    interaction.message.embeds = [embed]
+    interaction.response.is_done = MagicMock(return_value=False)
+    interaction.response.defer = AsyncMock()
+    interaction.response.send_message = AsyncMock()
+    interaction.followup.send = AsyncMock()
+    return interaction
+
+
+@pytest.mark.asyncio
+async def test_resolve_idle_target_keeps_in_process_ids() -> None:
+    view = IdleTicketView(_cog_with_db(), 42, 11, timeout=None)
+    interaction = _idle_dm_interaction(ticket_id=77)
+    with patch(
+        "cogs.ticketbot.lookup_ticket_id_and_guild_for_user",
+        new=AsyncMock(return_value=(77, 99)),
+    ) as lookup:
+        assert await view.resolve_idle_target(interaction) == (42, 11)
+    lookup.assert_not_awaited()
+    assert view.ticket_id == 42
+    assert view.guild_id == 11
+
+
+@pytest.mark.asyncio
+async def test_resolve_idle_target_after_restart_uses_embed_and_does_not_cache() -> None:
+    cog = _cog_with_db()
+    view = IdleTicketView(cog, ticket_id=0, guild_id=0, timeout=None)
+    interaction = _idle_dm_interaction(ticket_id=77, user_id=42)
+    with patch(
+        "cogs.ticketbot.lookup_ticket_id_and_guild_for_user",
+        new=AsyncMock(return_value=(77, 11)),
+    ) as lookup:
+        assert await view.resolve_idle_target(interaction) == (77, 11)
+        assert await view.resolve_idle_target(interaction) == (77, 11)
+    assert lookup.await_count == 2
+    lookup.assert_awaited_with(cog.db, 77, 42)
+    assert view.ticket_id == 0
+    assert view.guild_id == 0
+
+
+@pytest.mark.asyncio
+async def test_lookup_ticket_id_and_guild_for_user_queries_owner() -> None:
+    conn = AsyncMock()
+    conn.fetchrow = AsyncMock(return_value={"id": 77, "guild_id": 11})
+    pool = MagicMock()
+    with (
+        patch("cogs.ticketbot.is_pool_healthy", return_value=True),
+        patch("cogs.ticketbot.acquire_safe", side_effect=lambda _pool: _AcquireCtx(conn)),
+    ):
+        assert await lookup_ticket_id_and_guild_for_user(pool, 77, 42) == (77, 11)
+    sql = conn.fetchrow.await_args.args[0]
+    assert "support_tickets" in sql
+    assert "user_id" in sql
+    assert conn.fetchrow.await_args.args[1:] == (77, 42)
+
+
+@pytest.mark.asyncio
+async def test_idle_close_after_restart_acks_then_updates_resolved_ticket() -> None:
+    conn = AsyncMock()
+    conn.fetchrow = AsyncMock(return_value={"id": 77, "guild_id": 11})
+    conn.execute = AsyncMock()
+    cog = _cog_with_db(conn)
+    cog.send_log_embed = AsyncMock()
+    view = IdleTicketView(cog, ticket_id=0, guild_id=0, timeout=None)
+    interaction = _idle_dm_interaction(ticket_id=77)
+    order: list[str] = []
+
+    async def _defer(**_kwargs):
+        order.append("defer")
+
+    async def _execute(*_args, **_kwargs):
+        order.append("db")
+
+    interaction.response.defer = AsyncMock(side_effect=_defer)
+    conn.execute = AsyncMock(side_effect=_execute)
+
+    with (
+        patch("cogs.ticketbot.is_pool_healthy", return_value=True),
+        patch("cogs.ticketbot.acquire_safe", side_effect=lambda _pool: _AcquireCtx(conn)),
+    ):
+        button = next(child for child in view.children if child.custom_id == "idle_close")
+        await button.callback(interaction)
+
+    assert order[0] == "defer"
+    assert "db" in order
+    assert order.index("defer") < order.index("db")
+    assert conn.execute.await_args.args[-2:] == (77, 11)
+    interaction.followup.send.assert_awaited()
+    assert "#77" in interaction.followup.send.await_args.args[0]
+    assert view.ticket_id == 0
+    assert view.guild_id == 0
+
+
+@pytest.mark.asyncio
+async def test_idle_keep_after_restart_updates_resolved_ticket() -> None:
+    conn = AsyncMock()
+    conn.fetchrow = AsyncMock(return_value={"id": 77, "guild_id": 11})
+    conn.execute = AsyncMock()
+    cog = _cog_with_db(conn)
+    view = IdleTicketView(cog, ticket_id=0, guild_id=0, timeout=None)
+    interaction = _idle_dm_interaction(ticket_id=77)
+
+    with (
+        patch("cogs.ticketbot.is_pool_healthy", return_value=True),
+        patch("cogs.ticketbot.acquire_safe", side_effect=lambda _pool: _AcquireCtx(conn)),
+    ):
+        button = next(child for child in view.children if child.custom_id == "idle_keep")
+        await button.callback(interaction)
+
+    interaction.response.defer.assert_awaited()
+    assert conn.execute.await_args.args[-2:] == (77, 11)
+    assert "remain open" in interaction.followup.send.await_args.args[0]
+    assert view.ticket_id == 0

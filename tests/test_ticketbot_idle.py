@@ -10,6 +10,7 @@ from cogs.ticketbot import (
     idle_days_since,
     idle_dm_description,
     idle_reminder_day_count,
+    parse_idle_ticket_id_from_embed,
 )
 
 
@@ -40,6 +41,9 @@ def test_idle_reminder_copy_uses_actual_day_count():
     assert "inactive for 6 days" in dm
     assert "inactive for 5 days" not in dm
     assert "#38" in dm
+    assert parse_idle_ticket_id_from_embed(dm) == 38
+    assert parse_idle_ticket_id_from_embed(None) is None
+    assert parse_idle_ticket_id_from_embed("unrelated") is None
 
     assert "inactive for 5 days" in idle_channel_description(5, creator_dm_succeeded=True)
     assert "inactive for 6 days" in idle_channel_description(6, creator_dm_succeeded=True)
