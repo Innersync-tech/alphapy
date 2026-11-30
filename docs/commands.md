@@ -202,7 +202,7 @@ Create a support ticket (private channel per ticket).
 **Parameters:**
 - `description` (required): Short description of your issue
 
-**Behavior:** Creates a private channel under the configured ticket category with restricted access (requester + staff role). In the ticket channel, staff can use **Claim** and **Close** buttons (not slash commands) to manage the ticket.
+**Behavior:** Creates a private channel under the configured ticket category with restricted access (requester + staff role). In the ticket channel, staff can use **Claim**, **Close**, **Wait for user**, and the other action buttons (not slash commands) to manage the ticket. Those buttons keep working after a bot restart; the bot looks up the ticket by channel. Idle-reminder DMs include **Close Ticket** / **Keep Open**; those keep working after a restart too (ticket id is read from the reminder embed).
 
 ---
 

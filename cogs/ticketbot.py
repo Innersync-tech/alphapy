@@ -55,6 +55,9 @@ def idle_reminder_day_count(updated_at: datetime | None, idle_threshold: int, no
     return max(int(idle_threshold), idle_days_since(updated_at, now=now))
 
 
+_IDLE_DM_TICKET_ID_RE = re.compile(r"Your ticket \*\*#(\d+)\*\*")
+
+
 def idle_dm_description(ticket_id: int, idle_days: int, description: str | None) -> str:
     text = description or ""
     snippet = text[:200]
@@ -64,6 +67,31 @@ def idle_dm_description(ticket_id: int, idle_days: int, description: str | None)
         f"**Description:** {snippet}{ellipsis}\n\n"
         f"Would you like to close it or keep it open?"
     )
+
+
+def parse_idle_ticket_id_from_embed(description: str | None) -> int | None:
+    """Read ticket id from the idle-reminder DM embed (post-restart; custom_ids stay static)."""
+    if not description:
+        return None
+    match = _IDLE_DM_TICKET_ID_RE.search(description)
+    if not match:
+        return None
+    return int(match.group(1))
+
+
+def idle_ticket_id_from_message(message: object | None) -> int | None:
+    if message is None:
+        return None
+    embeds = getattr(message, "embeds", None) or []
+    try:
+        embed_list = list(embeds)
+    except TypeError:
+        return None
+    for embed in embed_list:
+        parsed = parse_idle_ticket_id_from_embed(getattr(embed, "description", None))
+        if parsed:
+            return parsed
+    return None
 
 
 def idle_channel_description(idle_days: int, *, creator_dm_succeeded: bool) -> str:
@@ -106,12 +134,22 @@ class TicketBot(AlphaCog):
         self._max_cooldown_age = 3600  # 1 hour - remove stale entries
         # Start async setup without blocking the event loop
         self.bot.loop.create_task(self.setup_db())
-        # Register persistent view so the ticket button keeps working after restarts
+        # Persistent views so panel + in-ticket buttons keep working after restarts.
+        # Register exactly one TicketActionView: all tickets share static custom_ids,
+        # so N add_view() calls would overwrite each other in discord.py's ViewStore.
         try:
             self.bot.add_view(TicketOpenView(self, timeout=None))
         except Exception as e:
             logger.warning(f"⚠️ TicketBot: could not register TicketOpenView: {e}")
-        
+        try:
+            self.bot.add_view(TicketActionView(self.bot, ticket_id=0, cog=self, timeout=None))
+        except Exception as e:
+            logger.warning(f"⚠️ TicketBot: could not register TicketActionView: {e}")
+        try:
+            self.bot.add_view(IdleTicketView(self, ticket_id=0, guild_id=0, timeout=None))
+        except Exception as e:
+            logger.warning(f"⚠️ TicketBot: could not register IdleTicketView: {e}")
+
         # Note: check_idle_tickets task will be started in cog_load hook
 
     def _cleanup_cooldowns(self) -> None:
@@ -1397,11 +1435,86 @@ class TicketBot(AlphaCog):
         self.db = None
 
 
+async def lookup_ticket_id_by_channel(
+    db: asyncpg.Pool | None,
+    channel_id: int,
+    guild_id: int | None = None,
+) -> int | None:
+    """Resolve support_tickets.id from the ticket channel (post-restart path)."""
+    if not is_pool_healthy(db):
+        return None
+    try:
+        async with acquire_safe(db) as conn:
+            if guild_id:
+                row = await conn.fetchrow(
+                    """
+                    SELECT id FROM support_tickets
+                    WHERE channel_id = $1 AND guild_id = $2
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    int(channel_id),
+                    int(guild_id),
+                )
+            else:
+                row = await conn.fetchrow(
+                    """
+                    SELECT id FROM support_tickets
+                    WHERE channel_id = $1
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    int(channel_id),
+                )
+        if row:
+            return int(row["id"])
+    except Exception as e:
+        logger.warning(
+            "TicketActionView: could not resolve ticket_id for channel %s: %s",
+            channel_id,
+            e,
+        )
+    return None
+
+
+async def lookup_ticket_id_and_guild_for_user(
+    db: asyncpg.Pool | None,
+    ticket_id: int,
+    user_id: int,
+) -> tuple[int, int] | None:
+    """Return ``(id, guild_id)`` when this user owns the ticket (idle DM post-restart)."""
+    if not is_pool_healthy(db):
+        return None
+    try:
+        async with acquire_safe(db) as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT id, guild_id FROM support_tickets
+                WHERE id = $1 AND user_id = $2
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                int(ticket_id),
+                int(user_id),
+            )
+        if row:
+            return int(row["id"]), int(row["guild_id"])
+    except Exception as e:
+        logger.warning(
+            "IdleTicketView: could not resolve ticket %s for user %s: %s",
+            ticket_id,
+            user_id,
+            e,
+        )
+    return None
+
+
 class TicketActionView(discord.ui.View):
     def __init__(self, bot: commands.Bot, ticket_id: int, support_role_id: int | None = None, cog: Optional["TicketBot"] = None, timeout: float | None = None):
         super().__init__(timeout=timeout)
         self.bot = bot
-        self.ticket_id = ticket_id
+        # 0 = process-wide persistent template; resolve from the ticket channel on click.
+        self.ticket_id = int(ticket_id) if ticket_id else 0
         self.support_role_id = support_role_id
         self.cog = cog
 
@@ -1414,6 +1527,76 @@ class TicketActionView(discord.ui.View):
     async def _is_staff(self, interaction: discord.Interaction) -> bool:
         is_admin, _ = await validate_admin(interaction, raise_on_fail=False)
         return is_admin
+
+    def copy_for_ticket(self, ticket_id: int) -> "TicketActionView":
+        """New view bound to ``ticket_id``. Does not mutate this instance.
+
+        After restart every ticket click uses the same persistent view. Editing
+        that instance's buttons would leak Claimed/Closed state onto other tickets.
+        """
+        return TicketActionView(
+            bot=self.bot,
+            ticket_id=int(ticket_id),
+            support_role_id=self.support_role_id,
+            cog=self.cog,
+            timeout=None,
+        )
+
+    def with_claimed_buttons(self, ticket_id: int) -> "TicketActionView":
+        view = self.copy_for_ticket(ticket_id)
+        for child in view.children:
+            if isinstance(child, discord.ui.Button) and child.custom_id == "ticket_claim_btn":
+                child.disabled = True
+                child.label = "Claimed"
+        return view
+
+    def with_closed_buttons(self, ticket_id: int) -> "TicketActionView":
+        view = self.copy_for_ticket(ticket_id)
+        for child in view.children:
+            if not isinstance(child, discord.ui.Button):
+                continue
+            if child.custom_id in {"ticket_claim_btn", "ticket_close_btn"}:
+                child.disabled = True
+            if child.custom_id == "ticket_archive_btn":
+                child.disabled = False
+        return view
+
+    async def resolve_ticket_id(self, interaction: discord.Interaction) -> int | None:
+        """Ticket this click belongs to.
+
+        In-process views keep the id they were constructed with. After restart
+        the persistent view has ticket_id=0; look up ``support_tickets.channel_id``.
+        Never write the lookup onto this instance (the persistent view is shared).
+        """
+        if self.ticket_id:
+            return int(self.ticket_id)
+        channel_id = getattr(interaction.channel, "id", None)
+        if not channel_id or not self.cog:
+            return None
+        guild_id = interaction.guild.id if interaction.guild else None
+        return await lookup_ticket_id_by_channel(self.cog.db, int(channel_id), guild_id)
+
+    async def _prepare_staff_ticket_action(
+        self,
+        interaction: discord.Interaction,
+        *,
+        denied_message: str,
+        defer_ephemeral: bool = False,
+    ) -> int | None:
+        """Staff gate, ACK within Discord's 3s window, then resolve ticket_id."""
+        if not await self._is_staff(interaction):
+            await interaction.response.send_message(denied_message, ephemeral=True)
+            return None
+        if not self.cog or not is_pool_healthy(self.cog.db):
+            await interaction.response.send_message("❌ Database not available.", ephemeral=True)
+            return None
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=defer_ephemeral)
+        ticket_id = await self.resolve_ticket_id(interaction)
+        if ticket_id is None:
+            await interaction.followup.send("❌ Ticket not found for this channel.", ephemeral=True)
+            return None
+        return ticket_id
 
     async def _log(self, interaction: discord.Interaction, title: str, desc: str, level: str = "info") -> None:
         # Use channel send via embed helper from a new simple instance-less call
@@ -1605,11 +1788,11 @@ class TicketActionView(discord.ui.View):
 
     @discord.ui.button(label="🎟️ Claim ticket", style=discord.ButtonStyle.primary, custom_id="ticket_claim_btn")
     async def claim_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not await self._is_staff(interaction):
-            await interaction.response.send_message("⛔ You do not have permission to claim this ticket.", ephemeral=True)
-            return
-        if not self.cog or not is_pool_healthy(self.cog.db):
-            await interaction.response.send_message("❌ Database not available.", ephemeral=True)
+        ticket_id = await self._prepare_staff_ticket_action(
+            interaction,
+            denied_message="⛔ You do not have permission to claim this ticket.",
+        )
+        if ticket_id is None or not self.cog:
             return
         try:
             async with acquire_safe(self.cog.db) as conn:
@@ -1621,32 +1804,33 @@ class TicketActionView(discord.ui.View):
                     RETURNING id
                     """,
                     int(interaction.user.id),
-                    int(self.ticket_id),
+                    int(ticket_id),
                 )
         except (pg_exceptions.ConnectionDoesNotExistError, pg_exceptions.InterfaceError, ConnectionResetError) as conn_err:
             logger.warning(f"Database connection error in claim_button: {conn_err}")
-            await interaction.response.send_message("❌ Database connection error. Please try again later.", ephemeral=True)
+            await interaction.followup.send("❌ Database connection error. Please try again later.", ephemeral=True)
             return
         except Exception as e:
             logger.error(f"Failed to claim ticket: {e}")
-            await interaction.response.send_message("❌ Failed to claim ticket. Please try again.", ephemeral=True)
+            await interaction.followup.send("❌ Failed to claim ticket. Please try again.", ephemeral=True)
             return
 
         if not row:
-            await interaction.response.send_message("❌ Ticket not found or already claimed/closed.", ephemeral=True)
+            await interaction.followup.send("❌ Ticket not found or already claimed/closed.", ephemeral=True)
             return
 
-        # Update UI: disable claim
-        button.disabled = True
-        button.label = "Claimed"
-        await interaction.response.edit_message(view=self)
+        working = self.with_claimed_buttons(ticket_id)
+        try:
+            await interaction.edit_original_response(view=working)
+        except Exception as e:
+            logger.warning(f"Failed to update claim buttons for ticket {ticket_id}: {e}")
 
         await interaction.followup.send(f"✅ Ticket claimed by {interaction.user.mention} at {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}")
-        await self._log(
+        await working._log(
             interaction,
             title="🟡 Ticket claimed",
             desc=(
-                f"ID: {self.ticket_id}\n"
+                f"ID: {ticket_id}\n"
                 f"Claimed by: {interaction.user} ({interaction.user.id})\n"
                 f"Timestamp: {datetime.utcnow().isoformat()}"
             ),
@@ -1655,11 +1839,11 @@ class TicketActionView(discord.ui.View):
 
     @discord.ui.button(label="🔒 Close ticket", style=discord.ButtonStyle.danger, custom_id="ticket_close_btn")
     async def close_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not await self._is_staff(interaction):
-            await interaction.response.send_message("⛔ You do not have permission to close this ticket.", ephemeral=True)
-            return
-        if not self.cog or not is_pool_healthy(self.cog.db):
-            await interaction.response.send_message("❌ Database not available.", ephemeral=True)
+        ticket_id = await self._prepare_staff_ticket_action(
+            interaction,
+            denied_message="⛔ You do not have permission to close this ticket.",
+        )
+        if ticket_id is None or not self.cog:
             return
 
         try:
@@ -1671,26 +1855,25 @@ class TicketActionView(discord.ui.View):
                     WHERE id = $1 AND status <> 'closed'
                     RETURNING id, user_id, channel_id
                     """,
-                    int(self.ticket_id),
+                    int(ticket_id),
                 )
         except (pg_exceptions.ConnectionDoesNotExistError, pg_exceptions.InterfaceError, ConnectionResetError) as conn_err:
             logger.warning(f"Database connection error in close_button: {conn_err}")
-            await interaction.response.send_message("❌ Database connection error. Please try again later.", ephemeral=True)
+            await interaction.followup.send("❌ Database connection error. Please try again later.", ephemeral=True)
             return
         except Exception as e:
             logger.error(f"Failed to close ticket: {e}")
-            await interaction.response.send_message("❌ Failed to close ticket. Please try again.", ephemeral=True)
+            await interaction.followup.send("❌ Failed to close ticket. Please try again.", ephemeral=True)
             return
 
         if not row:
-            await interaction.response.send_message("❌ Ticket not found or already closed.", ephemeral=True)
+            await interaction.followup.send("❌ Ticket not found or already closed.", ephemeral=True)
             return
 
         # Lock/rename channel
         try:
             ch = interaction.channel
             if isinstance(ch, discord.TextChannel):
-                # Fetch ticket owner permissions
                 owner_id = row.get("user_id")
                 guild = ch.guild
                 member = guild.get_member(int(owner_id)) if owner_id else None
@@ -1699,10 +1882,10 @@ class TicketActionView(discord.ui.View):
                 if member is not None:
                     overwrites[member] = discord.PermissionOverwrite(view_channel=True, send_messages=False, read_message_history=True)
                 overwrites[guild.default_role] = discord.PermissionOverwrite(view_channel=False)
-                await ch.edit(overwrites=overwrites, reason=f"Ticket {self.ticket_id} closed")
+                await ch.edit(overwrites=overwrites, reason=f"Ticket {ticket_id} closed")
 
                 try:
-                    await ch.edit(name=f"ticket-{self.ticket_id}-closed")
+                    await ch.edit(name=f"ticket-{ticket_id}-closed")
                 except Exception:
                     pass
 
@@ -1710,20 +1893,18 @@ class TicketActionView(discord.ui.View):
             logger.error(f"Failed to lock/rename ticket channel: {e}")
             await interaction.followup.send("⚠️ Failed to lock/rename channel. Please try again.")
 
-        # Disable claim/close, enable delete (admin-only enforcement in handler)
-        for child in self.children:
-            if isinstance(child, discord.ui.Button) and child.custom_id in {"ticket_claim_btn", "ticket_close_btn"}:
-                child.disabled = True
-            if isinstance(child, discord.ui.Button) and child.custom_id == "ticket_archive_btn":
-                child.disabled = False
-        await interaction.response.edit_message(view=self)
+        working = self.with_closed_buttons(ticket_id)
+        try:
+            await interaction.edit_original_response(view=working)
+        except Exception as e:
+            logger.warning(f"Failed to update close buttons for ticket {ticket_id}: {e}")
 
         await interaction.followup.send(f"✅ Ticket closed by {interaction.user.mention} at {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}")
-        await self._log(
+        await working._log(
             interaction,
             title="🟢 Ticket closed",
             desc=(
-                f"ID: {self.ticket_id}\n"
+                f"ID: {ticket_id}\n"
                 f"Closed by: {interaction.user} ({interaction.user.id})\n"
                 f"Timestamp: {datetime.utcnow().isoformat()}"
             ),
@@ -1732,7 +1913,7 @@ class TicketActionView(discord.ui.View):
         # Post Grok summary last to satisfy required execution order
         summary_meta: dict[str, str] | None = None
         if isinstance(interaction.channel, discord.TextChannel):
-            summary_meta = await self._post_summary(interaction.channel)
+            summary_meta = await working._post_summary(interaction.channel)
 
         # Automatically capture a metrics snapshot (counts, cycle time, topics)
         if self.cog and hasattr(self.cog, "capture_metrics_snapshot"):
@@ -1740,49 +1921,51 @@ class TicketActionView(discord.ui.View):
                 await self.cog.capture_metrics_snapshot(
                     triggered_by=int(interaction.user.id),
                     scope="auto-close",
-                    ticket_id=int(self.ticket_id),
+                    ticket_id=int(ticket_id),
                     topic=summary_meta.get("key") if summary_meta else None,
                     summary=summary_meta.get("summary") if summary_meta else None,
                     guild_id=interaction.guild.id if interaction.guild else None,
                 )
             except Exception as e:
-                await self._log(
+                await working._log(
                     interaction,
                     title="⚠️ Metrics snapshot failed",
-                    desc=f"id={self.ticket_id} • error={e}",
+                    desc=f"id={ticket_id} • error={e}",
                     level="warning",
                 )
 
     @discord.ui.button(label="⏳ Wait for user", style=discord.ButtonStyle.secondary, custom_id="ticket_wait_btn")
     async def wait_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not await self._is_staff(interaction):
-            await interaction.response.send_message("⛔ Admins only.", ephemeral=True)
-            return
-        if not self.cog or not is_pool_healthy(self.cog.db):
-            await interaction.response.send_message("❌ Database not available.", ephemeral=True)
+        ticket_id = await self._prepare_staff_ticket_action(
+            interaction,
+            denied_message="⛔ Admins only.",
+            defer_ephemeral=True,
+        )
+        if ticket_id is None or not self.cog:
             return
         try:
             async with acquire_safe(self.cog.db) as conn:
                 await conn.execute(
                     "UPDATE support_tickets SET status='waiting_for_user', updated_at = NOW() WHERE id = $1",
-                    int(self.ticket_id),
+                    int(ticket_id),
                 )
-            await interaction.response.send_message("✅ Status set to waiting_for_user.", ephemeral=True)
-            await self._log(interaction, "🕒 Ticket status", f"id={self.ticket_id} → waiting_for_user")
+            await interaction.followup.send("✅ Status set to waiting_for_user.", ephemeral=True)
+            await self.copy_for_ticket(ticket_id)._log(interaction, "🕒 Ticket status", f"id={ticket_id} → waiting_for_user")
         except Exception as e:
             logger.error(f"Failed to update ticket status (waiting): {e}")
-            await interaction.response.send_message("❌ Failed to update status. Please try again.", ephemeral=True)
+            await interaction.followup.send("❌ Failed to update status. Please try again.", ephemeral=True)
 
     @discord.ui.button(label="🚩 Escalate", style=discord.ButtonStyle.secondary, custom_id="ticket_escalate_btn")
     async def escalate_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not await self._is_staff(interaction):
-            await interaction.response.send_message("⛔ Admins only.", ephemeral=True)
-            return
-        if not self.cog or not is_pool_healthy(self.cog.db):
-            await interaction.response.send_message("❌ Database not available.", ephemeral=True)
+        ticket_id = await self._prepare_staff_ticket_action(
+            interaction,
+            denied_message="⛔ Admins only.",
+            defer_ephemeral=True,
+        )
+        if ticket_id is None or not self.cog:
             return
         escalated_to = None
-        if self.cog and interaction.guild:
+        if interaction.guild:
             escalated_to = self.cog._get_escalation_role_id(interaction.guild.id)
         if escalated_to is None:
             target_role_id = getattr(config, "TICKET_ESCALATION_ROLE_ID", None)
@@ -1792,13 +1975,15 @@ class TicketActionView(discord.ui.View):
                 await conn.execute(
                     "UPDATE support_tickets SET status='escalated', escalated_to=$1, updated_at = NOW() WHERE id = $2",
                     escalated_to,
-                    int(self.ticket_id),
+                    int(ticket_id),
                 )
-            await interaction.response.send_message("✅ Ticket escalated.", ephemeral=True)
-            await self._log(interaction, "🚩 Ticket escalated", f"id={self.ticket_id} • to={escalated_to or '-'}")
+            await interaction.followup.send("✅ Ticket escalated.", ephemeral=True)
+            await self.copy_for_ticket(ticket_id)._log(
+                interaction, "🚩 Ticket escalated", f"id={ticket_id} • to={escalated_to or '-'}"
+            )
         except Exception as e:
             logger.error(f"Failed to escalate ticket: {e}")
-            await interaction.response.send_message("❌ Failed to escalate ticket. Please try again.", ephemeral=True)
+            await interaction.followup.send("❌ Failed to escalate ticket. Please try again.", ephemeral=True)
 
     async def _send_transcript(self, channel: discord.TextChannel, guild_id: int) -> None:
         """Fetch the channel history and send a plain-text transcript to the log channel."""
@@ -1852,14 +2037,14 @@ class TicketActionView(discord.ui.View):
 
     @discord.ui.button(label="🗄 Archive ticket", style=discord.ButtonStyle.secondary, custom_id="ticket_archive_btn", disabled=True)
     async def archive_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        # Admin-only
-        if not await self._is_staff(interaction):
-            await interaction.response.send_message("⛔ Admins only.", ephemeral=True)
+        ticket_id = await self._prepare_staff_ticket_action(
+            interaction,
+            denied_message="⛔ Admins only.",
+            defer_ephemeral=True,
+        )
+        if ticket_id is None or not self.cog:
             return
-        if not self.cog or not is_pool_healthy(self.cog.db):
-            await interaction.response.send_message("❌ Database not available.", ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True)
+        working = self.copy_for_ticket(ticket_id)
 
         try:
             async with acquire_safe(self.cog.db) as conn:
@@ -1870,7 +2055,7 @@ class TicketActionView(discord.ui.View):
                     WHERE id = $2
                     """,
                     int(interaction.user.id),
-                    int(self.ticket_id),
+                    int(ticket_id),
                 )
         except Exception as e:
             logger.error(f"Failed to archive ticket: {e}")
@@ -1880,13 +2065,13 @@ class TicketActionView(discord.ui.View):
         # Send transcript to log channel before deleting
         ch = interaction.channel
         if isinstance(ch, discord.TextChannel) and interaction.guild:
-            await self._send_transcript(ch, interaction.guild.id)
+            await working._send_transcript(ch, interaction.guild.id)
 
         # Delete the channel after archiving to keep Discord tidy
         try:
             if isinstance(ch, discord.TextChannel):
                 await interaction.followup.send("🗄 Archiving ticket channel…", ephemeral=True)
-                await ch.delete(reason=f"Ticket {self.ticket_id} archived by {interaction.user}")
+                await ch.delete(reason=f"Ticket {ticket_id} archived by {interaction.user}")
         except Exception as e:
             logger.error(f"Failed to delete ticket channel: {e}")
             await interaction.followup.send("⚠️ Failed to delete channel. Please try again.", ephemeral=True)
@@ -1894,11 +2079,11 @@ class TicketActionView(discord.ui.View):
         # Log archiving (summaries remain in DB)
         # Wrap in try-except to prevent interaction failure if logging fails
         try:
-            await self._log(
+            await working._log(
                 interaction,
                 title="🗄 Ticket archived",
                 desc=(
-                    f"ID: {self.ticket_id}\n"
+                    f"ID: {ticket_id}\n"
                     f"Archived by: {interaction.user} ({interaction.user.id})\n"
                     f"Timestamp: {datetime.utcnow().isoformat()}"
                 ),
@@ -1906,8 +2091,8 @@ class TicketActionView(discord.ui.View):
             )
         except Exception as e:
             # Log error but don't fail the interaction - archiving already succeeded
-            logger.warning(f"Failed to log ticket archiving for ticket {self.ticket_id}: {e}")
-    
+            logger.warning(f"Failed to log ticket archiving for ticket {ticket_id}: {e}")
+
     @discord.ui.button(label="💡 Suggest reply", style=discord.ButtonStyle.success, custom_id="ticket_suggest_btn")
     async def suggest_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not await self._is_staff(interaction):
@@ -1917,12 +2102,11 @@ class TicketActionView(discord.ui.View):
         if not isinstance(ch, discord.TextChannel):
             await interaction.response.send_message("❌ Not a text channel.", ephemeral=True)
             return
-        
-        # In-memory cooldown check (5 seconden tussen clicks)
+
+        # In-memory cooldown check (5 seconds between clicks)
         if self.cog:
-            # Cleanup stale entries before checking
             self.cog._cleanup_cooldowns()
-            
+
             current_time = time.time()
             last_used = self.cog._suggest_reply_cooldowns.get(interaction.user.id, 0)
             if current_time - last_used < 5.0:
@@ -1932,8 +2116,9 @@ class TicketActionView(discord.ui.View):
                 )
                 return
             self.cog._suggest_reply_cooldowns[interaction.user.id] = current_time
-        
+
         await interaction.response.defer(ephemeral=True)
+        ticket_id = await self.resolve_ticket_id(interaction)
         msgs: list[str] = []
         async for m in ch.history(limit=20, oldest_first=False):
             if not m.author.bot and m.content:
@@ -1964,7 +2149,8 @@ class TicketActionView(discord.ui.View):
             description=(suggestion or "-")
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
-        await self._log(interaction, "💡 Suggest reply", f"id={self.ticket_id}")
+        log_view = self.copy_for_ticket(ticket_id) if ticket_id else self
+        await log_view._log(interaction, "💡 Suggest reply", f"id={ticket_id or self.ticket_id}")
     # (end of TicketActionView)
 
 
@@ -1980,21 +2166,57 @@ class TicketOpenView(discord.ui.View):
 
 
 class IdleTicketView(discord.ui.View):
-    """View for idle ticket reminder with Close/Keep Open buttons."""
-    def __init__(self, cog: TicketBot, ticket_id: int, guild_id: int):
-        super().__init__(timeout=604800)  # 7 days timeout
+    """Idle-reminder Close / Keep Open buttons (DMs). Existing custom_ids stay static."""
+
+    def __init__(
+        self,
+        cog: TicketBot,
+        ticket_id: int = 0,
+        guild_id: int = 0,
+        *,
+        timeout: float | None = 604800,
+    ):
+        super().__init__(timeout=timeout)
         self.cog = cog
-        self.ticket_id = ticket_id
-        self.guild_id = guild_id
+        # 0 = process-wide persistent template; resolve from the DM embed after restart.
+        self.ticket_id = int(ticket_id) if ticket_id else 0
+        self.guild_id = int(guild_id) if guild_id else 0
+
+    async def resolve_idle_target(self, interaction: discord.Interaction) -> tuple[int, int] | None:
+        """Return ``(ticket_id, guild_id)``. Never writes the lookup onto this instance."""
+        if self.ticket_id and self.guild_id:
+            return int(self.ticket_id), int(self.guild_id)
+        ticket_id = idle_ticket_id_from_message(getattr(interaction, "message", None))
+        if not ticket_id:
+            channel_id = getattr(interaction.channel, "id", None)
+            guild_id = interaction.guild.id if interaction.guild else None
+            if channel_id:
+                ticket_id = await lookup_ticket_id_by_channel(self.cog.db, int(channel_id), guild_id)
+        if not ticket_id:
+            return None
+        return await lookup_ticket_id_and_guild_for_user(
+            self.cog.db, int(ticket_id), int(interaction.user.id)
+        )
+
+    async def _prepare_idle_action(self, interaction: discord.Interaction) -> tuple[int, int] | None:
+        if not is_pool_healthy(self.cog.db):
+            await interaction.response.send_message("❌ Database not connected.", ephemeral=True)
+            return None
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True)
+        resolved = await self.resolve_idle_target(interaction)
+        if resolved is None:
+            await interaction.followup.send("❌ Ticket not found.", ephemeral=True)
+            return None
+        return resolved
 
     @discord.ui.button(label="Close Ticket", style=discord.ButtonStyle.danger, custom_id="idle_close")
     async def close_ticket(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not is_pool_healthy(self.cog.db):
-            await interaction.response.send_message("❌ Database not connected.", ephemeral=True)
+        resolved = await self._prepare_idle_action(interaction)
+        if resolved is None:
             return
-        
+        ticket_id, guild_id = resolved
         try:
-            # Update ticket status
             async with acquire_safe(self.cog.db) as conn:
                 await conn.execute(
                     """
@@ -2002,32 +2224,30 @@ class IdleTicketView(discord.ui.View):
                     SET status = 'closed', updated_at = NOW()
                     WHERE id = $1 AND guild_id = $2
                     """,
-                    self.ticket_id, self.guild_id
+                    ticket_id, guild_id
                 )
-            
-            await interaction.response.send_message(
-                f"✅ Ticket #{self.ticket_id} has been closed.",
+
+            await interaction.followup.send(
+                f"✅ Ticket #{ticket_id} has been closed.",
                 ephemeral=True
             )
-            
-            # Log
+
             await self.cog.send_log_embed(
                 title="🔒 Ticket closed (idle reminder)",
-                description=f"ID: {self.ticket_id}\nClosed by: {interaction.user.mention}",
+                description=f"ID: {ticket_id}\nClosed by: {interaction.user.mention}",
                 level="info",
-                guild_id=self.guild_id,
+                guild_id=guild_id,
             )
         except Exception as e:
-            await interaction.response.send_message(f"❌ Failed to close ticket: {e}", ephemeral=True)
+            await interaction.followup.send(f"❌ Failed to close ticket: {e}", ephemeral=True)
 
     @discord.ui.button(label="Keep Open", style=discord.ButtonStyle.secondary, custom_id="idle_keep")
     async def keep_open(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not is_pool_healthy(self.cog.db):
-            await interaction.response.send_message("❌ Database not connected.", ephemeral=True)
+        resolved = await self._prepare_idle_action(interaction)
+        if resolved is None:
             return
-        
+        ticket_id, guild_id = resolved
         try:
-            # Update updated_at to reset idle timer
             async with acquire_safe(self.cog.db) as conn:
                 await conn.execute(
                     """
@@ -2035,15 +2255,15 @@ class IdleTicketView(discord.ui.View):
                     SET updated_at = NOW()
                     WHERE id = $1 AND guild_id = $2
                     """,
-                    self.ticket_id, self.guild_id
+                    ticket_id, guild_id
                 )
-            
-            await interaction.response.send_message(
-                f"✅ Ticket #{self.ticket_id} will remain open. The idle timer has been reset.",
+
+            await interaction.followup.send(
+                f"✅ Ticket #{ticket_id} will remain open. The idle timer has been reset.",
                 ephemeral=True
             )
         except Exception as e:
-            await interaction.response.send_message(f"❌ Failed to update ticket: {e}", ephemeral=True)
+            await interaction.followup.send(f"❌ Failed to update ticket: {e}", ephemeral=True)
 
 
 async def setup(bot: commands.Bot):
