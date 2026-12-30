@@ -1,10 +1,11 @@
 """Flyer images for embed-watcher reminders (no extra DB column).
 
-At send time a stored ``image_url`` is passed through unchanged (manual create,
-dashboard edits, historical premium rows). When it is empty, a flyer is fetched
-only from the exact origin message, and only when that message looks like a
-watcher row: origin channel is the guild's current announcements channel, and
-``created_by`` equals the origin message author (how the watcher stores rows).
+At send time a stored ``image_url`` is passed through when present (manual
+create, dashboard edits). When it is empty — or when a watcher row still holds
+an old Discord CDN URL — a flyer is fetched only from the exact origin message,
+and only when that message looks like a watcher row: origin channel is the
+guild's current announcements channel, and ``created_by`` equals the origin
+message author (how the watcher stores rows).
 
 Never scans channel history, never follows replies / referenced messages, and
 never reads another reminder's ``image_url``.
@@ -18,7 +19,22 @@ import discord
 
 from utils.logger import logger
 
+# Fields read from the reminder row. Must be a subset of
+# reminder_repository.LIST_ACTIVE_COLUMNS (the send-loop SELECT).
+RESOLVER_ROW_KEYS: tuple[str, ...] = (
+    "image_url",
+    "origin_channel_id",
+    "origin_message_id",
+    "created_by",
+)
+
 _IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+_DISCORD_CDN_PREFIXES = (
+    "https://cdn.discordapp.com/",
+    "http://cdn.discordapp.com/",
+    "https://media.discordapp.net/",
+    "http://media.discordapp.net/",
+)
 
 
 def origin_matches_embed_watcher(
@@ -69,6 +85,14 @@ def extract_flyer_url_from_message(message: Any) -> str | None:
     return None
 
 
+def is_discord_cdn_url(url: Any) -> bool:
+    """Whether ``url`` is a Discord CDN / media URL that can expire."""
+    if not isinstance(url, str):
+        return False
+    lowered = url.lower()
+    return lowered.startswith(_DISCORD_CDN_PREFIXES)
+
+
 async def resolve_reminder_image_url(
     bot: Any,
     row: Mapping[str, Any],
@@ -77,19 +101,41 @@ async def resolve_reminder_image_url(
 ) -> str | None:
     """Image URL to attach when sending ``row``.
 
-    Stored ``image_url`` is returned as-is when present. Otherwise a flyer is
-    taken from the origin message only if the row matches the embed watcher.
+    Non-CDN stored URLs (manual / dashboard custom) are returned as-is.
+    Empty ``image_url``, or a watcher row whose stored URL is a Discord CDN
+    link, fetches the origin message flyer. On fetch failure the stored URL
+    is kept when present.
     """
     stored = row.get("image_url") if row else None
-    if stored:
+    if stored and not is_discord_cdn_url(stored):
         return stored
     try:
-        return await origin_flyer_for_embed_watcher(
+        fresh = await origin_flyer_for_embed_watcher(
             bot, row, announcements_channel_id=announcements_channel_id
         )
+        if fresh:
+            return fresh
     except Exception:
-        logger.debug("Could not resolve embed-watcher flyer; sending without image", exc_info=1)
-        return None
+        logger.debug("Could not resolve embed-watcher flyer; using stored image_url if any", exc_info=1)
+    return stored or None
+
+
+async def resolve_send_image_url(
+    bot: Any,
+    row: Mapping[str, Any],
+    *,
+    load_announcements_channel_id: Any,
+) -> str | None:
+    """Send-path wrapper: never drop a stored ``image_url`` on settings errors."""
+    stored = row.get("image_url") if row else None
+    try:
+        watched = load_announcements_channel_id(int(row["guild_id"]))
+        return await resolve_reminder_image_url(
+            bot, row, announcements_channel_id=int(watched or 0)
+        )
+    except Exception:
+        logger.exception("Could not resolve reminder image; using stored image_url if any")
+        return stored
 
 
 async def origin_flyer_for_embed_watcher(

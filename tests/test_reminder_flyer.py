@@ -8,10 +8,13 @@ import discord
 import pytest
 
 from utils.reminder_flyer import (
+    RESOLVER_ROW_KEYS,
     extract_flyer_url_from_message,
     origin_matches_embed_watcher,
     resolve_reminder_image_url,
+    resolve_send_image_url,
 )
+from utils.reminder_repository import LIST_ACTIVE_COLUMNS
 
 FLYER = "https://cdn.discordapp.com/embeds/flyer.png"
 LATER_FLYER = "https://cdn.discordapp.com/embeds/later-flyer.png"
@@ -20,6 +23,8 @@ ATTACHMENT = "https://cdn.discordapp.com/attachments/1/2/poster.jpg"
 NEIGHBOUR = "https://cdn.discordapp.com/embeds/neighbour.png"
 OTHER_REMINDER = "https://cdn.discordapp.com/embeds/other-reminder.png"
 MANUAL_STORED = "https://cdn.discordapp.com/embeds/manual-premium.png"
+CUSTOM_STORED = "https://example.com/custom-banner.png"
+STALE_CDN = "https://cdn.discordapp.com/attachments/1/2/expired.png"
 AUTHOR_ID = 42
 WATCHED_CHANNEL = 10
 ORIGIN_MESSAGE_ID = 1
@@ -120,6 +125,27 @@ def _watcher_row(**overrides: Any) -> dict[str, Any]:
     return row
 
 
+def _list_active_row(**overrides: Any) -> dict[str, Any]:
+    """Row shaped like ``list_active``: only columns that query actually SELECTs."""
+    row = {col: None for col in LIST_ACTIVE_COLUMNS}
+    row.update(
+        {
+            "id": 1,
+            "guild_id": 100,
+            "channel_id": WATCHED_CHANNEL,
+            "created_by": AUTHOR_ID,
+            "origin_channel_id": WATCHED_CHANNEL,
+            "origin_message_id": ORIGIN_MESSAGE_ID,
+            "image_url": None,
+        }
+    )
+    row.update(overrides)
+    extra = set(row) - set(LIST_ACTIVE_COLUMNS)
+    if extra:
+        raise AssertionError(f"row has keys list_active does not select: {sorted(extra)}")
+    return row
+
+
 def _apply(embed: discord.Embed, url: str | None) -> None:
     if url:
         embed.set_image(url=url)
@@ -185,8 +211,40 @@ class TestExtractFlyerFromMessage:
         assert extract_flyer_url_from_message(origin) is None
 
 
+class TestListActiveResolverContract:
+    def test_resolver_keys_are_selected_by_list_active(self):
+        missing = set(RESOLVER_ROW_KEYS) - set(LIST_ACTIVE_COLUMNS)
+        if missing:
+            raise AssertionError(
+                f"resolve_reminder_image_url reads {sorted(missing)} but "
+                "list_active does not SELECT them"
+            )
+        if "created_by" not in LIST_ACTIVE_COLUMNS:
+            raise AssertionError("list_active must SELECT created_by")
+
+    def test_list_active_sql_uses_column_tuple(self):
+        import inspect
+
+        from utils import reminder_repository as repo
+
+        src = inspect.getsource(repo.list_active)
+        if "LIST_ACTIVE_COLUMNS" not in src:
+            raise AssertionError("list_active must SELECT LIST_ACTIVE_COLUMNS")
+        if "created_by" not in repo.LIST_ACTIVE_COLUMNS:
+            raise AssertionError("created_by missing from LIST_ACTIVE_COLUMNS")
+
+
 @pytest.mark.asyncio
 class TestResolveReminderImageUrl:
+    async def test_resolver_uses_only_list_active_columns(self):
+        origin = _message(embeds=[_embed_image(FLYER)])
+        channel = _Channel({1: origin})
+        row = _list_active_row(image_url=None)
+        url = await _resolve(_Bot(channel), row)
+        assert url == FLYER
+        assert channel.fetch_ids == [1]
+        assert set(row) == set(LIST_ACTIVE_COLUMNS)
+
     async def test_non_premium_embed_watcher_gets_flyer(self):
         channel = _Channel({1: _message(embeds=[_embed_image(FLYER)])})
         url = await _resolve(_Bot(channel), _watcher_row(image_url=None))
@@ -265,7 +323,46 @@ class TestResolveReminderImageUrl:
         assert url is None
         assert channel.fetch_ids == []
 
-    async def test_manual_reminder_uses_stored_image_url_unchanged(self):
+    async def test_manual_reminder_uses_stored_non_cdn_image_url_unchanged(self):
+        origin = _message(embeds=[_embed_image(FLYER)])
+        channel = _Channel({1: origin})
+        row = {
+            "created_by": 999,
+            "origin_channel_id": WATCHED_CHANNEL,
+            "origin_message_id": ORIGIN_MESSAGE_ID,
+            "image_url": CUSTOM_STORED,
+        }
+        url = await _resolve(_Bot(channel), row)
+        assert url == CUSTOM_STORED
+        assert channel.fetch_ids == []
+
+    async def test_dashboard_non_cdn_image_url_on_watcher_row_is_used(self):
+        origin = _message(embeds=[_embed_image(FLYER)])
+        channel = _Channel({1: origin})
+        url = await _resolve(_Bot(channel), _watcher_row(image_url=CUSTOM_STORED))
+        assert url == CUSTOM_STORED
+        assert channel.fetch_ids == []
+
+    async def test_watcher_stale_discord_cdn_prefers_fresh_origin(self):
+        origin = _message(embeds=[_embed_image(FLYER)])
+        channel = _Channel({1: origin})
+        url = await _resolve(_Bot(channel), _watcher_row(image_url=STALE_CDN))
+        assert url == FLYER
+        assert channel.fetch_ids == [1]
+
+    async def test_watcher_stale_discord_cdn_falls_back_when_origin_gone(self):
+        channel = _Channel({})
+        url = await _resolve(_Bot(channel), _watcher_row(image_url=STALE_CDN))
+        assert url == STALE_CDN
+        assert channel.fetch_ids == [1]
+
+    async def test_watcher_stale_discord_cdn_falls_back_when_origin_has_no_flyer(self):
+        origin = _message(embeds=[discord.Embed(title="text")])
+        channel = _Channel({1: origin})
+        url = await _resolve(_Bot(channel), _watcher_row(image_url=STALE_CDN))
+        assert url == STALE_CDN
+
+    async def test_manual_discord_cdn_stored_url_unchanged(self):
         origin = _message(embeds=[_embed_image(FLYER)])
         channel = _Channel({1: origin})
         row = {
@@ -273,17 +370,10 @@ class TestResolveReminderImageUrl:
             "origin_channel_id": WATCHED_CHANNEL,
             "origin_message_id": ORIGIN_MESSAGE_ID,
             "image_url": MANUAL_STORED,
+            "guild_id": 100,
         }
         url = await _resolve(_Bot(channel), row)
         assert url == MANUAL_STORED
-        assert channel.fetch_ids == []
-
-    async def test_dashboard_stored_image_url_on_watcher_row_is_used(self):
-        origin = _message(embeds=[_embed_image(FLYER)])
-        channel = _Channel({1: origin})
-        url = await _resolve(_Bot(channel), _watcher_row(image_url=MANUAL_STORED))
-        assert url == MANUAL_STORED
-        assert channel.fetch_ids == []
 
     async def test_invalid_origin_ids(self):
         url = await _resolve(_Bot(_Channel({})), _watcher_row(origin_channel_id="not-an-id"))
@@ -335,6 +425,45 @@ class TestResolveReminderImageUrl:
         bot = SimpleNamespace(get_channel=lambda _id: _BoomChannel())
         url = await _resolve(bot, _watcher_row())
         assert url is None
+
+    async def test_settings_lookup_error_keeps_stored_image(self):
+        def _boom(_gid):
+            raise RuntimeError("settings")
+
+        url = await resolve_send_image_url(
+            _Bot(_Channel({})),
+            _watcher_row(image_url=CUSTOM_STORED, created_by=999),
+            load_announcements_channel_id=_boom,
+        )
+        assert url == CUSTOM_STORED
+
+    async def test_settings_lookup_error_without_stored_returns_none(self):
+        def _boom(_gid):
+            raise RuntimeError("settings")
+
+        url = await resolve_send_image_url(
+            _Bot(_Channel({})),
+            _watcher_row(image_url=None),
+            load_announcements_channel_id=_boom,
+        )
+        assert url is None
+
+    async def test_send_wrapper_loads_watched_channel_and_resolves(self):
+        origin = _message(embeds=[_embed_image(FLYER)])
+        channel = _Channel({1: origin})
+        loaded: list[int] = []
+
+        def _load(gid: int) -> int:
+            loaded.append(int(gid))
+            return WATCHED_CHANNEL
+
+        url = await resolve_send_image_url(
+            _Bot(channel),
+            _list_active_row(),
+            load_announcements_channel_id=_load,
+        )
+        assert url == FLYER
+        assert loaded == [100]
 
     async def test_resolve_swallows_unexpected_errors(self):
         async def _boom(*_args, **_kwargs):
