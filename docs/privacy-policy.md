@@ -6,7 +6,7 @@ permalink: /privacy-policy/
 
 # Innersync • Alphapy Bot Privacy Policy
 
-_Last updated: 2026-10-11_
+_Last updated: 2026-12-31_
 
 This Privacy Policy explains how the Innersync • Alphapy Discord Bot (“**Innersync • Alphapy**”, “**Bot**”, “**we**”, “**us**”) collects, uses, and protects information when it operates on your Discord server and when you use our pricing and information website. By installing or interacting with the Bot, or by visiting our websites, you consent to the practices described here. If you do not agree with this Policy, do not use the Bot or our websites.
 
@@ -32,6 +32,10 @@ Depending on the features you enable, the Bot may process the following categori
   - **`/agent` session turns** while a session is open, **session metadata**, and **optional distilled insights** if you opt in to learning in the Innersync App.
 - **App Inner Barz / Grok chat** (the Innersync App journal chat) is **not** stored by the Bot. That history lives in the App account and is described in the [App Privacy Policy](https://app.innersync.tech/privacy) (same controller, different store).
 - **Ticketing data**: Ticket channel IDs, message excerpts, AI summaries, user and staff actions, and status updates.
+- **Invite counts**: When invite tracking is enabled, a per-guild invite count attributed to your Discord ID.
+- **Engagement data**: When a guild enables engagement features, we may store badge assignments, limited OG claims, challenge participation counts, weekly activity indexes (message IDs, whether a message had an image or was marked as food, reaction counts), weekly award results, and daily activity streaks (including an optional nickname suffix).
+- **Verification tickets**: When a guild enables payment verification, members submit a payment or subscription screenshot in Discord. The Bot does not store the screenshot. We store the verification status, channel ID, timestamps, a payment date extracted from the screenshot when readable, and AI review fields (whether the screenshot can be auto-verified, whether it needs manual review, a short reason, and any rejection reason shown to you).
+- **Auto-moderation history**: When auto-moderation is enabled, we may store a length-limited copy of the triggering message, the action taken, optional AI analysis, and per-user violation counts.
 - **Logging and audit events**: Internal logs for errors, status updates, and admin actions posted to designated log channels. Guild log channels may record that guild's GDPR agreement acceptance. Innersync `/link`, `/unlink`, and `/delete_my_data` confirmations are posted only to the Innersync home guild log channel (Discord user mention and id only).
 - **Support communications**: Emails or GitHub issues you send us about the Bot.
 - **Premium subscription data**: For paying users, we store subscription tier, status, activation date, and guild assignment. Payment information (credit card details, billing addresses) is processed exclusively by our payment provider (Lemon Squeezy) and never stored on our systems.
@@ -109,7 +113,7 @@ If you are located in the EU/EEA, UK, or other regions with similar rights, you 
 - Access, export, or receive a copy of the data (`/export_onboarding` and other exports);
 - Request correction of inaccurate data;
 - Object to or restrict certain processing;
-- Request deletion of all your Railway database records via the `/delete_my_data` Discord command (available in any server running Alphapy). This deletes your bot data only; your Discord account is governed by Discord's own privacy policy and is not affected.
+- Request deletion of personal data Alphapy stores for your Discord account via the `/delete_my_data` Discord command (available in any server running Alphapy). The command lists what is deleted, what is anonymized (the row stays and your user ID is removed), and what is retained. This does not delete your Discord account (governed by Discord's own privacy policy) or any Innersync/web account.
 - Withdraw consent for optional AI features and for optional cookies on the Pricing Site;
 - Data portability, where applicable.
 
@@ -119,7 +123,15 @@ For Belgian users: complaints can also be filed with the Gegevensbeschermingsaut
 
 ## 8. Data deletion workflow
 
-**Self-service (recommended):** Use the `/delete_my_data` slash command in any server running Alphapy. The command shows a detailed list of what will be deleted and requires explicit confirmation (two-step: read + confirm button). Deletion covers all Railway PostgreSQL records linked to your Discord user ID — including onboarding responses, tickets, audit logs, AI usage records, reflections, consent records, and the Discord ↔ Innersync link. Reminder **message** bodies you authored are cleared and your ID is removed from those reminder rows (the guild schedule may remain). Custom commands you created keep their response text (guild operational config) and only drop your ID. Your Discord account and Supabase/web account are **not** affected. Premium subscription records are retained for 7 years as required by Belgian tax law. Discord `/unlink` also deletes Railway copies of App-shared journals and is fail-closed if that purge cannot complete.
+**Self-service (recommended):** Use the `/delete_my_data` slash command in any server running Alphapy. The command shows a detailed list of what will be deleted, anonymized, or kept, and requires explicit confirmation (two-step: read + confirm button).
+
+**Deleted** (removed for your Discord user ID): onboarding responses; support tickets you opened and their ticket summaries; command audit logs; growth check-in reflections; AI usage records and quota counters; agent session daily counters; automod logs and per-user automod history where you are the subject; terms and GDPR acceptance records; invite counts; engagement records (badges, OG claims, challenge participation, weekly activity indexes, weekly award results, streaks); verification tickets you submitted; App-shared journal copies stored by the Bot; the Discord ↔ Innersync link for this account; FAQ search logs linked to your Discord ID when those are stored; and **agent session history and agent memory stored in Supabase**.
+
+**Anonymized** (the row stays; your user ID is removed): reminder **message** bodies you authored and your ID on those reminder rows (the guild schedule may remain); custom commands you created (response text stays as guild operational config); shared guild rows such as settings, automod rules, challenge winners, tickets you claimed, resolved, or archived for someone else, ticket metric snapshots, and FAQ entries you created.
+
+**Retained:** Premium subscription records (tier, status, guild assignment) for 7 years as required by Belgian tax law. Your Discord account and any Innersync/web account are **not** affected.
+
+Discord `/unlink` also deletes Railway copies of App-shared journals and is fail-closed if that purge cannot complete.
 
 **By email:** Server administrators can also delete reminders, tickets, or check-in records via bot commands or database tools. Individuals may additionally request manual deletion by emailing the controller at `support@innersync.tech` with their Discord username and ID. We may take reasonable steps to verify identity before fulfilling requests.
 
