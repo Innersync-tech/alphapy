@@ -965,7 +965,7 @@ Export FAQ entries as CSV (admins only).
 ### `/delete_my_data`
 Permanently delete your personal data stored in Alphapy's Railway database.
 
-**Behavior:** Shows a two-step confirmation flow before deleting user-scoped records (GDPR self-service). This action cannot be undone. Railway purge (`utils/gdpr_railway_purge.py`) blanks reminder `message` and nulls `created_by`; custom-command `response` text is kept (only `created_by` is nulled); `alphapy_discord_links` rows are removed; `premium_subs` is retained. Supabase agent memory is purged via `purge_agent_user_data()`. A confirmation notice (user mention and id only) is posted only to the home guild (`MAIN_GUILD_ID`) log channel.
+**Behavior:** Shows a two-step confirmation flow before deleting user-scoped records. This action cannot be undone. Railway purge (`utils/gdpr_railway_purge.py`) deletes rows keyed to the requester (including invite counts, engagement records, and verification tickets they submitted), blanks reminder `message` and nulls `created_by`, and nulls the requester's id on shared guild rows (custom commands, settings, automod rules, challenge winners, tickets they claimed, verification tickets they resolved for someone else). `premium_subs` is retained. FAQ search logs are not stored per Discord user and are not removed. The Innersync id is resolved before `alphapy_discord_links` is deleted; Supabase agent memory is purged via `purge_agent_user_data()` and errors are returned to the user. A confirmation notice (user mention and id only) is posted only to the home guild (`MAIN_GUILD_ID`) log channel.
 
 **Permissions:** Public (self-service)
 

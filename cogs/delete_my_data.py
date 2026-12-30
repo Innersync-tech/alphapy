@@ -1,8 +1,7 @@
-"""Self-service GDPR data deletion command for Discord users.
+"""Self-service data deletion command for Discord users.
 
-Allows any user to permanently delete all their personal data from the
-Alphapy Railway PostgreSQL database. Requires explicit confirmation before
-any data is removed. Does not affect Discord accounts or Supabase accounts.
+Removes personal records Alphapy stores for the caller's Discord account.
+Requires explicit confirmation. Does not affect Discord accounts or Innersync/web accounts.
 """
 
 
@@ -18,6 +17,44 @@ from utils.gdpr_railway_purge import purge_railway_user_data
 from utils.guild_logs import format_user_log_line, send_home_guild_log
 from utils.innersync_identity import get_innersync_id_for_discord
 from utils.logger import logger
+
+DELETE_MY_DATA_COMMAND_DESCRIPTION = (
+    "Permanently delete personal data Alphapy stores for your Discord account. Cannot be undone."
+)
+
+DELETE_MY_DATA_CONFIRMATION = (
+    "This permanently deletes **personal records Alphapy stores for your Discord account**:\n\n"
+    "• Onboarding responses\n"
+    "• Support tickets you opened and their ticket summaries\n"
+    "• Command audit logs\n"
+    "• Growth check-in reflections\n"
+    "• AI usage records and quota counters\n"
+    "• Agent session daily counters\n"
+    "• Agent session history and agent memory (Supabase)\n"
+    "• Automod logs and per-user automod history\n"
+    "• Terms and GDPR acceptance records\n"
+    "• Invite counts\n"
+    "• Engagement records (badges, OG claims, challenge participation, weekly activity, streaks)\n"
+    "• Verification tickets you submitted\n"
+    "• Discord ↔ Innersync link for this account\n\n"
+    "Reminder messages you authored are cleared and your ID is removed from those reminders "
+    "and from custom commands you created. Guild reminder schedules and custom-command text stay. "
+    "Your ID is also cleared on shared guild rows (settings, automod rules, challenge winners, "
+    "tickets you claimed or resolved for someone else).\n\n"
+    "FAQ search logs are not stored per Discord user and are not removed. "
+    "Premium subscription records are kept for 7 years as required by Belgian tax law.\n\n"
+    "⚠️ **This cannot be undone.** Your Discord account and any Innersync/web account "
+    "are **not** affected.\n\n"
+    "Are you sure you want to proceed?"
+)
+
+DELETE_MY_DATA_SUCCESS = (
+    "✅ **Your Alphapy data for this Discord account has been deleted.**\n\n"
+    "The records listed in the confirmation have been removed or anonymized. "
+    "Your Discord account and any Innersync/web account are not affected. "
+    "Premium subscription records are kept. "
+    "If you have questions, contact support@innersync.tech."
+)
 
 
 class ConfirmDeleteView(discord.ui.View):
@@ -67,12 +104,7 @@ class ConfirmDeleteView(discord.ui.View):
 
         logger.info("delete_my_data: Data purge complete for user_id=%s", interaction.user.id)
         await interaction.edit_original_response(
-            content=(
-                "✅ **Your data has been deleted.**\n\n"
-                "All your personal data stored in Alphapy's database has been removed. "
-                "Your Discord account and any Supabase/web account are not affected. "
-                "If you have questions, contact support@innersync.tech."
-            ),
+            content=DELETE_MY_DATA_SUCCESS,
             view=None,
         )
         await send_home_guild_log(
@@ -98,29 +130,24 @@ class ConfirmDeleteView(discord.ui.View):
 
 
 async def _purge_user_data(pool: asyncpg.Pool, user_id: int) -> None:
-    """Delete all personal data for a user from Railway PostgreSQL.
+    """Remove personal data for a user from Railway PostgreSQL and agent memory.
 
-    Delegates Railway SQL to ``purge_railway_user_data``. premium_subs is
-    excluded — Belgian tax law requires 7-year retention of financial
-    records. See privacy-policy.md §6.
+    Resolves the Innersync id before Railway rows (including ``alphapy_discord_links``)
+    are deleted, then purges agent memory, then Railway. Agent-memory errors propagate
+    so the confirmation UI does not report success. Railway is not run until agent
+    memory succeeds, so the identity link remains available for a retry.
+    ``premium_subs`` is not modified — Belgian tax law requires 7-year retention.
+    See privacy-policy.md §6.
     """
-    await purge_railway_user_data(pool, user_id, log_prefix="delete_my_data")
-
     innersync_id = await get_innersync_id_for_discord(pool, user_id)
-    try:
-        from agents.memory import purge_agent_user_data
+    from agents.memory import purge_agent_user_data
 
-        await purge_agent_user_data(innersync_id, discord_user_id=user_id)
-    except Exception as exc:
-        logger.error(
-            "delete_my_data: agent memory purge failed for user_id=%s: %s",
-            user_id,
-            exc,
-        )
+    await purge_agent_user_data(innersync_id, discord_user_id=user_id)
+    await purge_railway_user_data(pool, user_id, log_prefix="delete_my_data")
 
 
 class DeleteMyDataCog(commands.Cog):
-    """Provides the /delete_my_data slash command for GDPR self-service erasure."""
+    """Provides the /delete_my_data slash command for self-service erasure."""
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -140,30 +167,12 @@ class DeleteMyDataCog(commands.Cog):
 
     @app_commands.command(
         name="delete_my_data",
-        description="Permanently delete all your personal data stored by Alphapy. This cannot be undone.",
+        description=DELETE_MY_DATA_COMMAND_DESCRIPTION,
     )
     async def delete_my_data(self, interaction: discord.Interaction) -> None:
         embed = discord.Embed(
             title="🗑️ Delete My Data",
-            description=(
-                "This will permanently delete **all your personal data** stored in Alphapy's database:\n\n"
-                "• Onboarding responses\n"
-                "• Support tickets and ticket summaries\n"
-                "• FAQ search history\n"
-                "• Command audit logs\n"
-                "• Growth check-in reflections\n"
-                "• AI usage records and quota counters\n"
-                "• Agent session daily counters\n"
-                "• Agent session history and agent memory (Supabase)\n"
-                "• Automod logs\n"
-                "• Terms acceptance records\n\n"
-                "Reminder messages you authored are cleared and your ID is removed from "
-                "those reminders and from custom commands you created.\n\n"
-                "⚠️ **This cannot be undone.** Your Discord account and Supabase/web account "
-                "are **not** affected. Premium subscription records are retained for 7 years "
-                "as required by Belgian tax law.\n\n"
-                "Are you sure you want to proceed?"
-            ),
+            description=DELETE_MY_DATA_CONFIRMATION,
             color=discord.Color.red(),
         )
         view = ConfirmDeleteView(user_id=interaction.user.id, cog=self)

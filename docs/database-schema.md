@@ -30,6 +30,8 @@ Guild-specific bot configuration settings.
 
 **Indexes:** None (primary key provides efficient lookups)
 
+**GDPR:** Setting rows stay (guild config). `/delete_my_data` nulls `updated_by` when it is the requester.
+
 ---
 
 ### `settings_history`
@@ -51,6 +53,8 @@ Audit trail for settings changes.
 **Indexes:**
 - `idx_settings_history_guild_scope_key` on `(guild_id, scope, key)`
 - `idx_settings_history_changed_at` on `changed_at`
+
+**GDPR:** History rows stay. `/delete_my_data` nulls `changed_by` when it is the requester.
 
 ---
 
@@ -199,7 +203,7 @@ Per-guild invite leaderboard counts for InviteTracker (`cogs/inviteboard.py`). N
 **Notes:**
 - Updated on invite use (`update_invite_count`) and via admin `/setinvites`
 - Read by `/inviteleaderboard`
-- Railway bot DB only; purged with other Railway PII on GDPR erasure where applicable
+- Railway bot DB only; `/delete_my_data` deletes rows for the requesting `user_id`
 
 ---
 
@@ -405,6 +409,7 @@ Support ticket system data.
 
 **Notes:**
 - Idle reminders and auto-close count elapsed days from `updated_at` (`idle_days_since` in `cogs/ticketbot.py`), not from `created_at`.
+- `/delete_my_data` deletes tickets where `user_id` is the requester and nulls `claimed_by` when it is the requester (the ticket row stays if someone else opened it).
 
 ---
 
@@ -432,6 +437,8 @@ AI-assisted verification ticket metadata for payment/checkout verification.
 - `idx_verification_tickets_channel_id` on `channel_id`
 
 **Runtime note:** `cogs/verification.py` still includes idempotent startup DDL guards (`CREATE TABLE IF NOT EXISTS` + `ALTER TABLE ... IF NOT EXISTS`) to keep older deployments resilient.
+
+**GDPR:** `/delete_my_data` deletes rows where `user_id` is the requester and nulls `resolved_by_user_id` when it is the requester (another member's ticket stays).
 
 ### `ticket_summaries`
 
@@ -493,6 +500,8 @@ FAQ search analytics.
 - `query` (TEXT): Search query
 - `results_count` (INTEGER): Number of results returned
 - `searched_at` (TIMESTAMPTZ): Search timestamp
+
+**Notes:** Alembic `001` defines `user_id`. The live FAQ cog creates `(query, match_count, created_at)` with no Discord user column. `/delete_my_data` does not modify this table.
 
 ---
 
@@ -674,7 +683,7 @@ Reusable action definitions for the auto-moderation system. Referenced by rules 
 
 **Indexes:** `idx_automod_actions_guild` on `(guild_id)`
 
-**Notes:** Added in migration 009. Created before `automod_rules` to satisfy the FK constraint.
+**Notes:** Added in migration 009. Created before `automod_rules` to satisfy the FK constraint. `/delete_my_data` nulls `created_by` when it is the requester; the action row stays.
 
 ---
 
@@ -699,7 +708,7 @@ Per-guild content moderation rules. Each rule references one action via FK.
 - `idx_automod_rules_guild_enabled` on `(guild_id, enabled)`
 - `idx_automod_rules_type` on `(rule_type)`
 
-**Notes:** Managed via `/automod` slash commands (top-level group, not nested under `/config`). Toggle individual rules with `/automod set_rule_enabled`. Rules can also be managed via the Alphapy Dashboard (`/api/dashboard/{guild_id}/automod/*`).
+**Notes:** Managed via `/automod` slash commands (top-level group, not nested under `/config`). Toggle individual rules with `/automod set_rule_enabled`. Rules can also be managed via the Alphapy Dashboard (`/api/dashboard/{guild_id}/automod/*`). `/delete_my_data` nulls `created_by` when it is the requester; the rule row stays.
 
 ---
 
@@ -726,6 +735,8 @@ Audit log of every auto-moderation trigger.
 - `idx_automod_logs_guild_user` on `(guild_id, user_id)`
 - `idx_automod_logs_timestamp` on `(timestamp)`
 - `idx_automod_logs_rule` on `(rule_id)`
+
+**GDPR:** `/delete_my_data` deletes rows where `user_id` is the requester and nulls `moderator_id` when it is the requester (another member's log stays).
 
 ---
 
@@ -789,6 +800,8 @@ Per-user, per-guild badge history.
 
 **Indexes:** `idx_eng_badges_guild_user` on `(guild_id, user_id)`
 
+**GDPR:** `/delete_my_data` deletes rows for the requesting `user_id`.
+
 ---
 
 ### `engagement_og_claims`
@@ -803,6 +816,8 @@ Tracks which users have claimed an OG spot per guild.
 **Primary Key:** `(guild_id, user_id)`
 
 **Indexes:** `idx_eng_og_claims_guild` on `(guild_id)`
+
+**GDPR:** `/delete_my_data` deletes rows for the requesting `user_id`.
 
 ---
 
@@ -837,6 +852,8 @@ Challenge sessions per guild.
 
 **Indexes:** `idx_eng_challenges_guild_active` on `(guild_id, active)`
 
+**GDPR:** Challenge rows stay (guild session). `/delete_my_data` nulls `winner_id` when it is the requester.
+
 ---
 
 ### `engagement_participants`
@@ -852,6 +869,8 @@ Per-challenge participant message counts.
 **Unique:** `(challenge_id, user_id)`
 
 **Indexes:** `idx_eng_participants_challenge` on `(challenge_id)`
+
+**GDPR:** `/delete_my_data` deletes rows for the requesting `user_id`.
 
 ---
 
@@ -873,6 +892,8 @@ Indexed messages for weekly award computation.
 **Unique:** `(guild_id, message_id)`
 
 **Indexes:** `idx_eng_weekly_msgs_guild_created` on `(guild_id, created_at)`
+
+**GDPR:** `/delete_my_data` deletes rows for the requesting `user_id`.
 
 ---
 
@@ -906,6 +927,8 @@ Per-period winner records.
 
 **Unique:** `(week_id, award_key)`
 
+**GDPR:** `/delete_my_data` deletes rows for the requesting `user_id`.
+
 ---
 
 ### `engagement_streaks`
@@ -922,6 +945,8 @@ Daily activity streak per user per guild.
 **Primary Key:** `(guild_id, user_id)`
 
 **Indexes:** `idx_eng_streaks_guild` on `(guild_id)`
+
+**GDPR:** `/delete_my_data` deletes rows for the requesting `user_id`.
 
 ---
 
