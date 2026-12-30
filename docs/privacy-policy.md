@@ -34,7 +34,7 @@ Depending on the features you enable, the Bot may process the following categori
 - **Ticketing data**: Ticket channel IDs, message excerpts, AI summaries, user and staff actions, and status updates.
 - **Invite counts**: When invite tracking is enabled, a per-guild invite count attributed to your Discord ID.
 - **Engagement data**: When a guild enables engagement features, we may store badge assignments, limited OG claims, challenge participation counts, weekly activity indexes (message IDs, whether a message had an image or was marked as food, reaction counts), weekly award results, and daily activity streaks (including an optional nickname suffix).
-- **Verification tickets**: When a guild enables payment verification, members submit a payment or subscription screenshot in Discord. The Bot does not store the screenshot. We store the verification status, channel ID, timestamps, a payment date extracted from the screenshot when readable, and AI review fields (whether the screenshot can be auto-verified, whether it needs manual review, a short reason, and any rejection reason shown to you).
+- **Verification tickets**: When a guild enables payment verification, members submit a payment or subscription screenshot in a Discord verification channel. Grok reviews that screenshot; it is not saved in the Bot's database. The upload remains in the Discord channel (the channel is locked after approve or reject) until the verification is closed, after which the channel — and the screenshot — is deleted. We store the verification status, channel ID, timestamps, a payment date extracted from the screenshot when readable, and AI review fields (whether the screenshot can be auto-verified, whether it needs manual review, a short reason, and any rejection reason shown to you).
 - **Auto-moderation history**: When auto-moderation is enabled, we may store a length-limited copy of the triggering message, the action taken, optional AI analysis, and per-user violation counts.
 - **Logging and audit events**: Internal logs for errors, status updates, and admin actions posted to designated log channels. Guild log channels may record that guild's GDPR agreement acceptance. Innersync `/link`, `/unlink`, and `/delete_my_data` confirmations are posted only to the Innersync home guild log channel (Discord user mention and id only).
 - **Support communications**: Emails or GitHub issues you send us about the Bot.
@@ -82,7 +82,7 @@ For data subjects in the European Economic Area, United Kingdom, or Belgium, we 
 We do not sell or rent your data. We may share data with:
 
 - **Discord** when responding to events and sending messages;
-- **Grok or other AI providers** when you enable Grok/AI-powered commands, limited to the prompt and necessary metadata;
+- **Grok or other AI providers** when you enable Grok/AI-powered commands, limited to the prompt and necessary metadata, and when payment verification is enabled, the verification screenshot (as a Discord attachment URL) for review;
 - **Hosting and infrastructure providers** that store databases, logs, or backups;
 - **Legal authorities** if required to comply with applicable laws, court orders, or government requests.
 
@@ -127,9 +127,9 @@ For Belgian users: complaints can also be filed with the Gegevensbeschermingsaut
 
 **Deleted** (removed for your Discord user ID): onboarding responses; support tickets you opened and their ticket summaries; command audit logs; growth check-in reflections; AI usage records and quota counters; agent session daily counters; automod logs and per-user automod history where you are the subject; terms and GDPR acceptance records; invite counts; engagement records (badges, OG claims, challenge participation, weekly activity indexes, weekly award results, streaks); verification tickets you submitted; App-shared journal copies stored by the Bot; the Discord ↔ Innersync link for this account; FAQ search logs linked to your Discord ID when those are stored; and **agent session history and agent memory stored in Supabase**.
 
-**Anonymized** (the row stays; your user ID is removed): reminder **message** bodies you authored and your ID on those reminder rows (the guild schedule may remain); custom commands you created (response text stays as guild operational config); shared guild rows such as settings, automod rules, challenge winners, tickets you claimed, resolved, or archived for someone else, ticket metric snapshots, and FAQ entries you created.
+**Anonymized** (the row stays; your user ID is removed): For reminders you created, the reminder message text is cleared and your user ID is removed; the guild schedule remains. Custom commands you created keep their response text (guild operational config) and only drop your ID. Your ID is also removed from shared guild rows such as settings, automod rules, challenge winners, tickets you claimed, resolved, or archived for someone else, ticket metric snapshots, and FAQ entries you created.
 
-**Retained:** Premium subscription records (tier, status, guild assignment) for 7 years as required by Belgian tax law. Your Discord account and any Innersync/web account are **not** affected.
+**Retained:** Premium subscription records (tier, status, guild assignment) for 7 years as required by Belgian tax law. Messages posted in Discord channels (including log channels) are not removed by this command. Your Discord account and any Innersync/web account are **not** affected.
 
 Discord `/unlink` also deletes Railway copies of App-shared journals and is fail-closed if that purge cannot complete.
 
