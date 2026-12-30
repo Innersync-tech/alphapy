@@ -11,6 +11,27 @@ from typing import Any, cast
 
 import asyncpg
 
+# Columns returned by list_active (the send-loop query). Keep in sync with
+# utils.reminder_flyer.RESOLVER_ROW_KEYS — the flyer resolver must not read
+# fields that this SELECT omits.
+LIST_ACTIVE_COLUMNS: tuple[str, ...] = (
+    "id",
+    "guild_id",
+    "channel_id",
+    "name",
+    "message",
+    "location",
+    "origin_channel_id",
+    "origin_message_id",
+    "event_time",
+    "days",
+    "call_time",
+    "last_sent_at",
+    "image_url",
+    "sent_message_id",
+    "created_by",
+)
+
 
 async def create(
     conn: Any,
@@ -147,11 +168,10 @@ async def list_active(
     - One-off T0:   call_time col = event time
     - Recurring:    time col matches weekday (including midnight edge case)
     """
+    cols = ", ".join(LIST_ACTIVE_COLUMNS)
     return await conn.fetch(
-        """
-        SELECT id, guild_id, channel_id, name, message, location,
-               origin_channel_id, origin_message_id, event_time, days, call_time,
-               last_sent_at, image_url, sent_message_id
+        f"""
+        SELECT {cols}
         FROM reminders
         WHERE completed IS NOT TRUE
         AND (

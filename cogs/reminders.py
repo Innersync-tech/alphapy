@@ -23,6 +23,7 @@ from utils.image_reminder_rate_limit import (
 )
 from utils.logger import log_database_event, log_guild_action, log_with_guild, logger
 from utils.parsers import format_days_for_display, parse_days_string, parse_time_string
+from utils.reminder_flyer import resolve_send_image_url
 from utils.reminder_quota import get_reminder_quota_block_message
 from utils.sanitizer import safe_embed_text
 from utils.timezone import BRUSSELS_TZ
@@ -1250,9 +1251,21 @@ class ReminderCog(AlphaCog):
                 # Location
                 if row.get("location") and row["location"] != "-":
                     embed.add_field(name="📍 Location", value=safe_embed_text(row["location"], 1024), inline=False)
-                # Premium: image/banner if present
-                if row.get("image_url"):
-                    embed.set_image(url=row["image_url"])
+                # Stored image_url is sent as-is (manual / dashboard custom). Empty
+                # or Discord-CDN watcher rows fetch that origin message's flyer.
+                # Settings lookup failures keep the stored URL.
+                image_url = await resolve_send_image_url(
+                    self.bot,
+                    row,
+                    load_announcements_channel_id=lambda gid: self.settings_helper.get_int(
+                        "embedwatcher",
+                        "announcements_channel_id",
+                        gid,
+                        fallback=0,
+                    ),
+                )
+                if image_url:
+                    embed.set_image(url=image_url)
                 # Link to original message
                 if row.get("origin_channel_id") and row.get("origin_message_id"):
                     link = f"https://discord.com/channels/{row['guild_id']}/{row['origin_channel_id']}/{row['origin_message_id']}"
