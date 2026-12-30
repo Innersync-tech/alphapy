@@ -1,13 +1,13 @@
-"""Flyer images for embed-watcher reminders.
+"""Flyer images for embed-watcher reminders (no extra DB column).
 
-Embed-watcher reminders are tagged with ``source='embed_watcher'`` at insert
-time. Manual / dashboard creates never set that value, so they cannot piggy-back
-on origin IDs (``/add_reminder link:`` also stores origin_channel_id /
-origin_message_id).
+At send time a stored ``image_url`` is passed through unchanged (manual create,
+dashboard edits, historical premium rows). When it is empty, a flyer is fetched
+only from the exact origin message, and only when that message looks like a
+watcher row: origin channel is the guild's current announcements channel, and
+``created_by`` equals the origin message author (how the watcher stores rows).
 
-At send time the flyer is read from that exact origin message only — never from
-channel history, replied-to / referenced messages, or another reminder's
-``image_url``.
+Never scans channel history, never follows replies / referenced messages, and
+never reads another reminder's ``image_url``.
 """
 from __future__ import annotations
 
@@ -18,16 +18,31 @@ import discord
 
 from utils.logger import logger
 
-EMBED_WATCHER_SOURCE = "embed_watcher"
-
 _IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 
 
-def is_embed_watcher_reminder(row: Mapping[str, Any] | None) -> bool:
-    """Whether the row was stored by the embed watcher (explicit source)."""
-    if not row:
+def origin_matches_embed_watcher(
+    row: Mapping[str, Any] | None,
+    message: Any,
+    announcements_channel_id: int,
+) -> bool:
+    """Whether ``message`` is the watcher origin for ``row`` (author + watched channel)."""
+    if not row or not message or not announcements_channel_id:
         return False
-    return (row.get("source") or "") == EMBED_WATCHER_SOURCE
+    try:
+        origin_channel_id = int(row.get("origin_channel_id"))
+        origin_message_id = int(row.get("origin_message_id"))
+        created_by = int(row.get("created_by"))
+        watched = int(announcements_channel_id)
+        author_id = int(getattr(getattr(message, "author", None), "id", None))
+        message_id = int(getattr(message, "id", None))
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return (
+        origin_channel_id == watched
+        and origin_message_id == message_id
+        and created_by == author_id
+    )
 
 
 def extract_flyer_url_from_message(message: Any) -> str | None:
@@ -54,58 +69,76 @@ def extract_flyer_url_from_message(message: Any) -> str | None:
     return None
 
 
-async def resolve_reminder_image_url(bot: Any, row: Mapping[str, Any]) -> str | None:
+async def resolve_reminder_image_url(
+    bot: Any,
+    row: Mapping[str, Any],
+    *,
+    announcements_channel_id: int = 0,
+) -> str | None:
     """Image URL to attach when sending ``row``.
 
-    Embed-watcher rows always fetch a fresh URL from the origin message.
-    Manual rows use stored ``image_url`` only (premium-gated at create).
+    Stored ``image_url`` is returned as-is when present. Otherwise a flyer is
+    taken from the origin message only if the row matches the embed watcher.
     """
-    if is_embed_watcher_reminder(row):
-        try:
-            return await fetch_origin_message_flyer_url(
-                bot,
-                row.get("origin_channel_id"),
-                row.get("origin_message_id"),
-            )
-        except Exception:
-            logger.debug("Could not resolve embed-watcher flyer; sending without image", exc_info=1)
-            return None
-    stored = row.get("image_url")
-    if isinstance(stored, str) and stored.strip() and _http_url(stored.strip()):
-        return stored.strip()
-    return None
-
-
-async def fetch_origin_message_flyer_url(
-    bot: Any,
-    origin_channel_id: Any,
-    origin_message_id: Any,
-) -> str | None:
-    """Fetch the origin message by id and extract its flyer, or None."""
+    stored = row.get("image_url") if row else None
+    if stored:
+        return stored
     try:
-        channel_id = int(origin_channel_id)
-        message_id = int(origin_message_id)
-    except (TypeError, ValueError):
+        return await origin_flyer_for_embed_watcher(
+            bot, row, announcements_channel_id=announcements_channel_id
+        )
+    except Exception:
+        logger.debug("Could not resolve embed-watcher flyer; sending without image", exc_info=1)
         return None
 
+
+async def origin_flyer_for_embed_watcher(
+    bot: Any,
+    row: Mapping[str, Any],
+    *,
+    announcements_channel_id: int = 0,
+) -> str | None:
+    """Fetch the origin message and return its flyer when the row is a watcher row."""
+    if not row or not announcements_channel_id:
+        return None
     try:
-        channel = bot.get_channel(channel_id)
+        origin_channel_id = int(row.get("origin_channel_id"))
+        origin_message_id = int(row.get("origin_message_id"))
+    except (TypeError, ValueError):
+        return None
+    if origin_channel_id != int(announcements_channel_id):
+        return None
+
+    message = await fetch_origin_message(bot, origin_channel_id, origin_message_id)
+    if message is None:
+        return None
+    if not origin_matches_embed_watcher(row, message, announcements_channel_id):
+        return None
+    return extract_flyer_url_from_message(message)
+
+
+async def fetch_origin_message(
+    bot: Any,
+    origin_channel_id: int,
+    origin_message_id: int,
+) -> Any | None:
+    """Fetch one message by id. Does not call channel.history."""
+    try:
+        channel = bot.get_channel(origin_channel_id)
         if channel is None:
             fetch_channel = getattr(bot, "fetch_channel", None)
             if fetch_channel is None:
                 return None
-            channel = await fetch_channel(channel_id)
+            channel = await fetch_channel(origin_channel_id)
         fetch_message = getattr(channel, "fetch_message", None)
         if fetch_message is None:
             return None
-        message = await fetch_message(message_id)
+        return await fetch_message(origin_message_id)
     except (discord.NotFound, discord.Forbidden, discord.HTTPException):
         return None
     except Exception:
         logger.debug("Could not fetch origin message for reminder flyer", exc_info=1)
         return None
-
-    return extract_flyer_url_from_message(message)
 
 
 def _asset_url(asset: Any) -> str | None:

@@ -27,20 +27,19 @@ async def create(
     event_time: Any | None = None,
     image_url: str | None = None,
     location: str | None = None,
-    source: str | None = None,
 ) -> int:
     """Insert a new reminder and return its id."""
     created_id = await conn.fetchval(
         """
         INSERT INTO reminders
             (guild_id, name, channel_id, time, call_time, days, message,
-             created_by, origin_channel_id, origin_message_id, event_time, image_url, location, source)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+             created_by, origin_channel_id, origin_message_id, event_time, image_url, location)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         RETURNING id
         """,
         guild_id, name, channel_id, reminder_time, call_time, days or [],
         message, created_by, origin_channel_id, origin_message_id,
-        event_time, image_url, location, source,
+        event_time, image_url, location,
     )
     return cast(int, created_id)
 
@@ -152,7 +151,7 @@ async def list_active(
         """
         SELECT id, guild_id, channel_id, name, message, location,
                origin_channel_id, origin_message_id, event_time, days, call_time,
-               last_sent_at, image_url, sent_message_id, source
+               last_sent_at, image_url, sent_message_id
         FROM reminders
         WHERE completed IS NOT TRUE
         AND (

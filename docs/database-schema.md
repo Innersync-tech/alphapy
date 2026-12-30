@@ -73,8 +73,7 @@ Scheduled reminders (recurring and one-off events).
 - `event_time` (TIMESTAMPTZ): One-off event timestamp (NULL for recurring)
 - `location` (TEXT): Event location
 - `last_sent_at` (TIMESTAMPTZ): Last send timestamp (for idempotency)
-- `image_url` (TEXT): Optional image or banner URL for **manual** reminders (Premium at create)
-- `source` (TEXT, nullable): `'embed_watcher'` when created by the announcement watcher; NULL for slash/dashboard/manual. Check constraint. Alembic `028_reminders_embed_watcher_source`
+- `image_url` (TEXT): Optional image or banner URL. Manual / dashboard writes are Premium-gated at create/edit. Embed-watcher rows store this empty and resolve the origin flyer at send time.
 - `sent_message_id` (BIGINT): Discord message ID of the T-60 offset reminder send; used to delete it when the T0 on-time reminder fires
 - `completed` (BOOLEAN, default false): Dashboard mark-done flag for one-offs (Alembic `026_reminders_completed_flag`)
 
@@ -89,7 +88,7 @@ Scheduled reminders (recurring and one-off events).
 - Dashboard JSON may expose `scheduled_time` as an alias of `event_time`
 - `time` is the reminder trigger time (T−60), `call_time` is the event time (T0)
 - Premium: **manual** reminders with `image_url` require an active premium subscription for the creator
-- Embed-watcher reminders (`source = 'embed_watcher'`) attach the origin message flyer at send time for every guild; they do not use stored `image_url` and are not premium-gated. Origin ids alone are not enough to skip the premium image gate (`/add_reminder link:` also stores them).
+- Embed-watcher flyers: send time fetches the origin message when `image_url` is empty, the origin channel is the current announcements channel, and `created_by` equals that message's author. Origin ids alone are not enough (`/add_reminder link:` also stores them). No extra column.
 - GDPR (`/delete_my_data` / Supabase `USER_DELETED`): `created_by` is nulled and `message` is cleared. The guild schedule row may remain. Custom-command `response` text is not blanked (guild operational config).
 
 ---
@@ -600,7 +599,7 @@ All pool usage includes connection timeout handling, graceful shutdown, and heal
 
 All schema changes are managed via Alembic migrations. See [Migrations guide](../migrations/) for migration workflow.
 
-**Current Migration Head:** `028_reminders_embed_watcher_source`
+**Current Migration Head:** `027_agent_nudge_state`
 
 To view current schema state:
 ```bash

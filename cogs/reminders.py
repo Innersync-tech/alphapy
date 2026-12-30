@@ -1251,10 +1251,18 @@ class ReminderCog(AlphaCog):
                 # Location
                 if row.get("location") and row["location"] != "-":
                     embed.add_field(name="📍 Location", value=safe_embed_text(row["location"], 1024), inline=False)
-                # Embed-watcher: fresh flyer from the origin message (not premium-gated).
-                # Manual reminders: stored image_url only (premium-gated at create).
+                # Stored image_url is sent as-is (manual / dashboard). Empty image_url
+                # on an embed-watcher origin fetches that message's flyer only.
                 try:
-                    image_url = await resolve_reminder_image_url(self.bot, row)
+                    watched = self.settings_helper.get_int(
+                        "embedwatcher",
+                        "announcements_channel_id",
+                        int(row["guild_id"]),
+                        fallback=0,
+                    )
+                    image_url = await resolve_reminder_image_url(
+                        self.bot, row, announcements_channel_id=watched
+                    )
                 except Exception:
                     logger.exception("Could not resolve reminder image; sending without image")
                     image_url = None

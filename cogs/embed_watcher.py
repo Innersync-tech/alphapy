@@ -27,7 +27,6 @@ from utils.embed_parser import (
 )
 from utils.logger import logger
 from utils.parsers import format_days_for_display, parse_days_string
-from utils.reminder_flyer import EMBED_WATCHER_SOURCE
 from utils.sanitizer import safe_embed_text
 from utils.settings_helpers import is_module_enabled_async
 from utils.timezone import BRUSSELS_TZ
@@ -572,7 +571,6 @@ class EmbedReminderWatcher(AlphaCog):
                     event_time=event_dt,
                     image_url=None,
                     location=location if location and location != "-" else None,
-                    source=EMBED_WATCHER_SOURCE,
                 )
             
             # Log successful save

@@ -1,6 +1,5 @@
 """Send-time flyer resolution for embed-watcher reminders."""
 
-from datetime import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -8,11 +7,9 @@ from unittest.mock import AsyncMock, Mock
 import discord
 import pytest
 
-from utils import reminder_repository as reminder_repo
 from utils.reminder_flyer import (
-    EMBED_WATCHER_SOURCE,
     extract_flyer_url_from_message,
-    is_embed_watcher_reminder,
+    origin_matches_embed_watcher,
     resolve_reminder_image_url,
 )
 
@@ -23,6 +20,9 @@ ATTACHMENT = "https://cdn.discordapp.com/attachments/1/2/poster.jpg"
 NEIGHBOUR = "https://cdn.discordapp.com/embeds/neighbour.png"
 OTHER_REMINDER = "https://cdn.discordapp.com/embeds/other-reminder.png"
 MANUAL_STORED = "https://cdn.discordapp.com/embeds/manual-premium.png"
+AUTHOR_ID = 42
+WATCHED_CHANNEL = 10
+ORIGIN_MESSAGE_ID = 1
 
 
 def _embed_image(url: str) -> discord.Embed:
@@ -50,12 +50,15 @@ def _message(
     embeds: list | None = None,
     attachments: list | None = None,
     referenced: Any | None = None,
+    author_id: int = AUTHOR_ID,
+    message_id: int = ORIGIN_MESSAGE_ID,
 ) -> SimpleNamespace:
     ref = None
     if referenced is not None:
         ref = SimpleNamespace(resolved=referenced, message_id=getattr(referenced, "id", 99))
     return SimpleNamespace(
-        id=1,
+        id=message_id,
+        author=SimpleNamespace(id=author_id),
         embeds=embeds or [],
         attachments=attachments or [],
         reference=ref,
@@ -88,7 +91,7 @@ class _Channel:
 
 
 class _Bot:
-    def __init__(self, channel: _Channel | None, channel_id: int = 10) -> None:
+    def __init__(self, channel: _Channel | None, channel_id: int = WATCHED_CHANNEL) -> None:
         self._channel = channel
         self._channel_id = channel_id
         self.fetch_channel = AsyncMock(side_effect=self._fetch_channel)
@@ -106,12 +109,12 @@ class _Bot:
 
 def _watcher_row(**overrides: Any) -> dict[str, Any]:
     row = {
-        "source": EMBED_WATCHER_SOURCE,
-        "origin_channel_id": 10,
-        "origin_message_id": 1,
+        "created_by": AUTHOR_ID,
+        "origin_channel_id": WATCHED_CHANNEL,
+        "origin_message_id": ORIGIN_MESSAGE_ID,
         "image_url": None,
         "guild_id": 100,
-        "channel_id": 10,
+        "channel_id": WATCHED_CHANNEL,
     }
     row.update(overrides)
     return row
@@ -122,27 +125,26 @@ def _apply(embed: discord.Embed, url: str | None) -> None:
         embed.set_image(url=url)
 
 
-class TestIdentifyEmbedWatcher:
-    def test_requires_explicit_source(self):
-        assert is_embed_watcher_reminder({"source": EMBED_WATCHER_SOURCE})
+async def _resolve(bot: Any, row: dict[str, Any], watched: int = WATCHED_CHANNEL) -> str | None:
+    return await resolve_reminder_image_url(bot, row, announcements_channel_id=watched)
+
+
+class TestOriginMatchesEmbedWatcher:
+    def test_watcher_author_and_watched_channel(self):
+        row = _watcher_row()
+        msg = _message()
+        assert origin_matches_embed_watcher(row, msg, WATCHED_CHANNEL)
 
     def test_origin_ids_alone_are_not_enough(self):
-        assert (
-            is_embed_watcher_reminder(
-                {
-                    "source": None,
-                    "origin_channel_id": 10,
-                    "origin_message_id": 1,
-                    "image_url": None,
-                }
-            )
-            is False
-        )
+        row = _watcher_row(created_by=999)
+        assert origin_matches_embed_watcher(row, _message(), WATCHED_CHANNEL) is False
 
-    def test_empty_or_missing_row(self):
-        assert is_embed_watcher_reminder(None) is False
-        assert is_embed_watcher_reminder({}) is False
-        assert is_embed_watcher_reminder({"source": "manual"}) is False
+    def test_wrong_announcements_channel(self):
+        assert origin_matches_embed_watcher(_watcher_row(), _message(), 99) is False
+
+    def test_empty_or_missing(self):
+        assert origin_matches_embed_watcher(None, _message(), WATCHED_CHANNEL) is False
+        assert origin_matches_embed_watcher(_watcher_row(), _message(), 0) is False
 
 
 class TestExtractFlyerFromMessage:
@@ -166,7 +168,11 @@ class TestExtractFlyerFromMessage:
         assert extract_flyer_url_from_message(msg) == ATTACHMENT
 
     def test_ignores_non_image_attachment(self):
-        msg = _message(attachments=[_attachment(url="https://cdn.discordapp.com/a.mp4", content_type="video/mp4", filename="a.mp4")])
+        msg = _message(
+            attachments=[
+                _attachment(url="https://cdn.discordapp.com/a.mp4", content_type="video/mp4", filename="a.mp4")
+            ]
+        )
         assert extract_flyer_url_from_message(msg) is None
 
     def test_no_flyer(self):
@@ -174,10 +180,8 @@ class TestExtractFlyerFromMessage:
         assert extract_flyer_url_from_message(msg) is None
 
     def test_ignores_referenced_message_flyer(self):
-        replied_to = _message(embeds=[_embed_image(NEIGHBOUR)])
-        replied_to.id = 2
+        replied_to = _message(embeds=[_embed_image(NEIGHBOUR)], message_id=2)
         origin = _message(embeds=[], referenced=replied_to)
-        origin.id = 1
         assert extract_flyer_url_from_message(origin) is None
 
 
@@ -185,126 +189,110 @@ class TestExtractFlyerFromMessage:
 class TestResolveReminderImageUrl:
     async def test_non_premium_embed_watcher_gets_flyer(self):
         channel = _Channel({1: _message(embeds=[_embed_image(FLYER)])})
-        bot = _Bot(channel)
-        url = await resolve_reminder_image_url(bot, _watcher_row(image_url=None))
+        url = await _resolve(_Bot(channel), _watcher_row(image_url=None))
         assert url == FLYER
-        embed = discord.Embed(title="⏰ Reminder")
+        embed = discord.Embed(title="Reminder")
         _apply(embed, url)
         assert embed.image.url == FLYER
 
     async def test_flyer_in_later_embed(self):
         origin = _message(embeds=[discord.Embed(title="info"), _embed_image(LATER_FLYER)])
-        channel = _Channel({1: origin})
-        url = await resolve_reminder_image_url(_Bot(channel), _watcher_row())
+        url = await _resolve(_Bot(_Channel({1: origin})), _watcher_row())
         assert url == LATER_FLYER
 
     async def test_flyer_as_attachment(self):
         origin = _message(attachments=[_attachment(url=ATTACHMENT)])
-        channel = _Channel({1: origin})
-        url = await resolve_reminder_image_url(_Bot(channel), _watcher_row())
+        url = await _resolve(_Bot(_Channel({1: origin})), _watcher_row())
         assert url == ATTACHMENT
 
     async def test_existing_stored_reminder_with_empty_image_url(self):
         origin = _message(embeds=[_embed_image(FLYER)])
-        channel = _Channel({1: origin})
-        url = await resolve_reminder_image_url(
-            _Bot(channel),
-            _watcher_row(image_url=""),
-        )
+        url = await _resolve(_Bot(_Channel({1: origin})), _watcher_row(image_url=""))
         assert url == FLYER
 
     async def test_no_flyer(self):
         origin = _message(embeds=[discord.Embed(title="text")])
-        channel = _Channel({1: origin})
-        url = await resolve_reminder_image_url(_Bot(channel), _watcher_row())
+        url = await _resolve(_Bot(_Channel({1: origin})), _watcher_row())
         assert url is None
-        embed = discord.Embed(title="⏰ Reminder")
+        embed = discord.Embed(title="Reminder")
         _apply(embed, url)
         assert not embed.image
 
     async def test_deleted_original_message(self):
-        channel = _Channel({})  # fetch_message(1) → NotFound
-        url = await resolve_reminder_image_url(_Bot(channel), _watcher_row())
+        channel = _Channel({})
+        url = await _resolve(_Bot(channel), _watcher_row())
         assert url is None
         assert channel.fetch_ids == [1]
 
     async def test_deleted_original_channel(self):
         bot = _Bot(channel=None)
         bot.fetch_channel = AsyncMock(side_effect=_not_found())
-        url = await resolve_reminder_image_url(bot, _watcher_row())
+        url = await _resolve(bot, _watcher_row())
         assert url is None
 
     async def test_ignores_neighbour_message_and_other_reminder_image(self):
         origin = _message(embeds=[discord.Embed(title="no flyer")])
-        origin.id = 1
-        neighbour = _message(embeds=[_embed_image(NEIGHBOUR)])
-        neighbour.id = 2
+        neighbour = _message(embeds=[_embed_image(NEIGHBOUR)], message_id=2, author_id=AUTHOR_ID)
         channel = _Channel({1: origin, 2: neighbour})
         other_reminder = {
-            "source": None,
-            "origin_channel_id": 10,
+            "created_by": AUTHOR_ID,
+            "origin_channel_id": WATCHED_CHANNEL,
             "origin_message_id": 2,
             "image_url": OTHER_REMINDER,
         }
-        row = _watcher_row(image_url=OTHER_REMINDER)
-        url = await resolve_reminder_image_url(_Bot(channel), row)
+        url = await _resolve(_Bot(channel), _watcher_row(image_url=None))
         assert url is None
         assert channel.fetch_ids == [1]
         assert channel.history_called is False
-        # Other reminder still has its own stored image; this send must not use it.
         assert other_reminder["image_url"] == OTHER_REMINDER
-        embed = discord.Embed(title="⏰ Reminder")
+        embed = discord.Embed(title="Reminder")
         _apply(embed, url)
         assert not embed.image
 
-    async def test_manual_reminder_does_not_fetch_origin_flyer(self):
+    async def test_manual_link_different_author_does_not_use_origin_flyer(self):
+        origin = _message(embeds=[_embed_image(FLYER)], author_id=AUTHOR_ID)
+        channel = _Channel({1: origin})
+        row = _watcher_row(created_by=999, image_url=None)
+        url = await _resolve(_Bot(channel), row)
+        assert url is None
+        assert channel.fetch_ids == [1]
+
+    async def test_manual_link_outside_watched_channel_does_not_fetch(self):
         origin = _message(embeds=[_embed_image(FLYER)])
         channel = _Channel({1: origin})
-        bot = _Bot(channel)
-        row = {
-            "source": None,
-            "origin_channel_id": 10,
-            "origin_message_id": 1,
-            "image_url": None,
-        }
-        url = await resolve_reminder_image_url(bot, row)
+        row = _watcher_row(origin_channel_id=10, image_url=None)
+        url = await _resolve(_Bot(channel), row, watched=99)
         assert url is None
         assert channel.fetch_ids == []
-        assert channel.history_called is False
 
-    async def test_manual_reminder_uses_stored_image_url_only(self):
+    async def test_manual_reminder_uses_stored_image_url_unchanged(self):
         origin = _message(embeds=[_embed_image(FLYER)])
         channel = _Channel({1: origin})
         row = {
-            "source": None,
-            "origin_channel_id": 10,
-            "origin_message_id": 1,
+            "created_by": 999,
+            "origin_channel_id": WATCHED_CHANNEL,
+            "origin_message_id": ORIGIN_MESSAGE_ID,
             "image_url": MANUAL_STORED,
         }
-        url = await resolve_reminder_image_url(_Bot(channel), row)
+        url = await _resolve(_Bot(channel), row)
         assert url == MANUAL_STORED
         assert channel.fetch_ids == []
 
-    async def test_embed_watcher_ignores_stored_image_url_when_origin_has_none(self):
-        origin = _message()
+    async def test_dashboard_stored_image_url_on_watcher_row_is_used(self):
+        origin = _message(embeds=[_embed_image(FLYER)])
         channel = _Channel({1: origin})
-        url = await resolve_reminder_image_url(
-            _Bot(channel),
-            _watcher_row(image_url=OTHER_REMINDER),
-        )
-        assert url is None
+        url = await _resolve(_Bot(channel), _watcher_row(image_url=MANUAL_STORED))
+        assert url == MANUAL_STORED
+        assert channel.fetch_ids == []
 
     async def test_invalid_origin_ids(self):
-        url = await resolve_reminder_image_url(
-            _Bot(_Channel({})),
-            _watcher_row(origin_channel_id="not-an-id", origin_message_id=1),
-        )
+        url = await _resolve(_Bot(_Channel({})), _watcher_row(origin_channel_id="not-an-id"))
         assert url is None
 
     async def test_channel_missing_fetch_message(self):
-        channel = SimpleNamespace()  # no fetch_message
+        channel = SimpleNamespace()
         bot = SimpleNamespace(get_channel=lambda _id: channel)
-        url = await resolve_reminder_image_url(bot, _watcher_row())
+        url = await _resolve(bot, _watcher_row())
         assert url is None
 
     async def test_fetch_channel_when_not_cached(self):
@@ -318,12 +306,12 @@ class TestResolveReminderImageUrl:
             async def fetch_channel(self, _id):
                 return channel
 
-        url = await resolve_reminder_image_url(_UncachedBot(), _watcher_row())
+        url = await _resolve(_UncachedBot(), _watcher_row())
         assert url == FLYER
 
     async def test_bot_cannot_fetch_channel(self):
-        bot = SimpleNamespace(get_channel=lambda _id: None)  # no fetch_channel
-        url = await resolve_reminder_image_url(bot, _watcher_row())
+        bot = SimpleNamespace(get_channel=lambda _id: None)
+        url = await _resolve(bot, _watcher_row())
         assert url is None
 
     async def test_forbidden_origin_fetch(self):
@@ -336,7 +324,7 @@ class TestResolveReminderImageUrl:
                 raise discord.Forbidden(response, {"message": "Missing Access"})
 
         bot = SimpleNamespace(get_channel=lambda _id: _ForbiddenChannel())
-        url = await resolve_reminder_image_url(bot, _watcher_row())
+        url = await _resolve(bot, _watcher_row())
         assert url is None
 
     async def test_unexpected_fetch_error(self):
@@ -345,14 +333,7 @@ class TestResolveReminderImageUrl:
                 raise RuntimeError("network")
 
         bot = SimpleNamespace(get_channel=lambda _id: _BoomChannel())
-        url = await resolve_reminder_image_url(bot, _watcher_row())
-        assert url is None
-
-    async def test_manual_ignores_non_http_stored_url(self):
-        url = await resolve_reminder_image_url(
-            _Bot(_Channel({})),
-            {"source": None, "image_url": "javascript:alert(1)"},
-        )
+        url = await _resolve(bot, _watcher_row())
         assert url is None
 
     async def test_resolve_swallows_unexpected_errors(self):
@@ -361,46 +342,17 @@ class TestResolveReminderImageUrl:
 
         import utils.reminder_flyer as flyer
 
-        original = flyer.fetch_origin_message_flyer_url
-        flyer.fetch_origin_message_flyer_url = _boom
+        original = flyer.origin_flyer_for_embed_watcher
+        flyer.origin_flyer_for_embed_watcher = _boom
         try:
-            url = await resolve_reminder_image_url(_Bot(_Channel({})), _watcher_row())
+            url = await _resolve(_Bot(_Channel({})), _watcher_row())
         finally:
-            flyer.fetch_origin_message_flyer_url = original
+            flyer.origin_flyer_for_embed_watcher = original
         assert url is None
 
 
 @pytest.mark.asyncio
-async def test_create_persists_embed_watcher_source():
-    captured: dict[str, Any] = {}
-
-    class _Conn:
-        async def fetchval(self, query: str, *params: Any) -> int:
-            captured["query"] = query
-            captured["params"] = params
-            return 7
-
-    rid = await reminder_repo.create(
-        _Conn(),
-        guild_id=1,
-        name="Event",
-        channel_id=10,
-        reminder_time=time(18, 0),
-        call_time=time(19, 0),
-        days=[],
-        message="hi",
-        created_by=5,
-        origin_channel_id=10,
-        origin_message_id=99,
-        source=EMBED_WATCHER_SOURCE,
-    )
-    assert rid == 7
-    assert "source" in captured["query"]
-    assert captured["params"][-1] == EMBED_WATCHER_SOURCE
-
-
-@pytest.mark.asyncio
-async def test_store_parsed_reminder_tags_source_and_skips_premium(mock_bot, monkeypatch):
+async def test_store_parsed_reminder_skips_premium_and_does_not_store_image(mock_bot, monkeypatch):
     from datetime import datetime
 
     from cogs.embed_watcher import EmbedReminderWatcher
@@ -432,14 +384,15 @@ async def test_store_parsed_reminder_tags_source_and_skips_premium(mock_bot, mon
     await watcher.store_parsed_reminder(
         parsed,
         channel=10,
-        created_by=123,
+        created_by=AUTHOR_ID,
         guild_id=1,
-        origin_channel_id=10,
+        origin_channel_id=WATCHED_CHANNEL,
         origin_message_id=55,
     )
-    assert created["source"] == EMBED_WATCHER_SOURCE
+    assert "source" not in created
     assert created["image_url"] is None
     assert created["origin_message_id"] == 55
+    assert created["created_by"] == AUTHOR_ID
     premium.assert_not_called()
 
 
