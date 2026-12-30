@@ -11,7 +11,7 @@ The Alphapy bot supports a Premium tier for mature users. Premium features are g
 
 ## Features (Premium)
 
-- **Reminders with images** – Add an image or banner URL (or attachment) to reminders; sent reminders show the image.
+- **Reminders with images** – Add an image or banner URL (or attachment) to **manually created** reminders (`/add_reminder`, `/add_live_session`, dashboard). Sent reminders show that image. Auto-reminders created by the embed watcher include the announcement flyer for every guild (not a premium feature); that flyer is fetched from the original message at send time.
 - **Live session presets** – Use `/add_live_session` to create a recurring reminder with fixed message "Live session starting now!" (optional image; premium required for images).
 - **Mockingbird spicy mode** – In `/growthcheckin`, premium users get direct, sharp, no-sugar-coating replies.
 

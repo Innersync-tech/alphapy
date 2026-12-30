@@ -195,7 +195,7 @@ If a migration fails partway through:
 
 ## Current Schema
 
-**Current migration head:** `027_agent_nudge_state`
+**Current migration head:** `028_reminders_embed_watcher_source`
 
 Privacy cleanup that is **not** an Alembic revision (do not `upgrade` it): `docs/migrations/028_cleanup_orphaned_app_reflections.sql` plus `scripts/cleanup_orphaned_app_reflections.py`. Run the read-only counts first; do not `--apply` until the owner reviews them.
 
@@ -230,6 +230,7 @@ Tables added across all migrations:
 | `025_growth_checkins_content` | Adds `goal` / `obstacle` / `feeling` / `grok_response` on `growth_checkins` for plaintext `/growthhistory` (must not use encrypted Supabase vault `reflections`). |
 | `026_reminders_completed_flag` | Adds `reminders.completed` for Dashboard mark-done; backfills `event_time` from legacy `scheduled_time` when present. |
 | `027_agent_nudge_state` | Adds Railway `agent_nudge_state` ledger for opt-in Discord check-in DMs (`innersync_user_id`, `discord_user_id`, `last_sent_at`). |
+| `028_reminders_embed_watcher_source` | Adds `reminders.source` (`embed_watcher` or NULL) so send-time flyer fetch cannot apply to manual reminders. Backfills existing watcher rows where `origin_channel_id = channel_id`. |
 
 ## References
 

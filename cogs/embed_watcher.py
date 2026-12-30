@@ -27,6 +27,7 @@ from utils.embed_parser import (
 )
 from utils.logger import logger
 from utils.parsers import format_days_for_display, parse_days_string
+from utils.reminder_flyer import EMBED_WATCHER_SOURCE
 from utils.sanitizer import safe_embed_text
 from utils.settings_helpers import is_module_enabled_async
 from utils.timezone import BRUSSELS_TZ
@@ -228,14 +229,7 @@ class EmbedReminderWatcher(AlphaCog):
                 logger.warning("⚠️ Log channel not found or not accessible.")
 
             if is_pool_healthy(self.db):
-                # Embed image URL for premium: only pass if embed has image (thumbnail or main image)
-                embed_image_url = None
-                if embed_source and hasattr(embed_source, "image") and embed_source.image and embed_source.image.url:
-                    embed_image_url = embed_source.image.url
-                elif embed_source and hasattr(embed_source, "thumbnail") and embed_source.thumbnail and embed_source.thumbnail.url:
-                    embed_image_url = embed_source.thumbnail.url
-                # Additional loop protection: Mark this message as processed by storing it
-                # This prevents the same message from being processed again if it gets re-triggered
+                # Flyer is resolved at send time from this origin message (not stored CDN URLs).
                 await self.store_parsed_reminder(
                     parsed,
                     int(message.channel.id),
@@ -243,7 +237,6 @@ class EmbedReminderWatcher(AlphaCog):
                     message.guild.id,
                     origin_channel_id=int(message.channel.id),
                     origin_message_id=int(message.id),
-                    image_url=embed_image_url,
                 )
                 
                 # For bot messages: Add a marker to prevent future loops
@@ -485,7 +478,6 @@ class EmbedReminderWatcher(AlphaCog):
         guild_id: int,
         origin_channel_id: int | None = None,
         origin_message_id: int | None = None,
-        image_url: str | None = None,
     ) -> None:
         parsed["datetime"]
         channel = int(channel)
@@ -561,12 +553,6 @@ class EmbedReminderWatcher(AlphaCog):
 
         location = parsed.get("location", "-")
 
-        # Premium: only store image_url if user has premium in this guild
-        if image_url:
-            from utils.premium_guard import is_premium
-            if not await is_premium(created_by, guild_id):
-                image_url = None
-
         try:
             if not is_pool_healthy(self.db):
                 raise RuntimeError("Database connection not available for store_parsed_reminder")
@@ -584,8 +570,9 @@ class EmbedReminderWatcher(AlphaCog):
                     origin_channel_id=origin_channel_id,
                     origin_message_id=origin_message_id,
                     event_time=event_dt,
-                    image_url=image_url,
+                    image_url=None,
                     location=location if location and location != "-" else None,
+                    source=EMBED_WATCHER_SOURCE,
                 )
             
             # Log successful save
