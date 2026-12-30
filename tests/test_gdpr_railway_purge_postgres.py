@@ -7,7 +7,7 @@ is unreachable. Does not touch production.
 from __future__ import annotations
 
 import os
-from datetime import date, datetime, timezone
+from datetime import date
 
 import pytest
 
@@ -96,7 +96,6 @@ async def test_purge_railway_against_alembic_schema() -> None:
 
 
 async def _seed_alembic_rows(conn) -> None:
-    now = datetime.now(timezone.utc)
     await conn.execute(
         "INSERT INTO alphapy_discord_links (innersync_user_id, discord_user_id) "
         "VALUES ('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', $1)",
@@ -229,10 +228,9 @@ async def _seed_alembic_rows(conn) -> None:
     await conn.execute(
         "INSERT INTO engagement_weekly_messages "
         "(guild_id, message_id, channel_id, user_id, created_at) "
-        "VALUES ($1, 99, 10, $2, $3)",
+        "VALUES ($1, 99, 10, $2, NOW())",
         GUILD,
         USER_A,
-        now,
     )
     week_id = await conn.fetchval(
         "INSERT INTO engagement_weekly_awards (guild_id, week_start, week_end) "
