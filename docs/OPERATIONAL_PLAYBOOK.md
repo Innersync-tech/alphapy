@@ -39,7 +39,8 @@ Schema tables (`audit_logs`, `health_check_history`, etc.) are **Alembic-owned**
 
 - Post an embed in the announcements channel with date/time.
 - Bot should detect it and schedule a reminder.
-- Check `/config system show` to verify channel settings.
+- Check `/system show` to verify channel settings.
+- Optional: enable `/embedwatcher set_non_embed on` and post a plain-text announcement (📢 title line, 🕢 time, 📍 location) to confirm the non-embed path.
 
 ### 2. Manual reminder
 
@@ -91,7 +92,7 @@ Requires `/link`, `ALPHAPY_AGENTS_ENABLED=true`, guild `agents.enabled`, and Ale
 
 - **No sends?** Verify timezone is Brussels and system clock is correct.
 - Check that `time` in the DB equals the intended trigger minute (HH:MM).
-- Inspect the guild `system.log_channel_id` (via `/config system show`) for embed-watcher parsing or SQL errors.
+- Inspect the guild `system.log_channel_id` (via `/system show`) for embed-watcher parsing or SQL errors.
 - **Optional indexes** for performance:
   ```sql
   CREATE INDEX IF NOT EXISTS idx_reminders_time ON reminders (time);

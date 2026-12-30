@@ -1,7 +1,6 @@
 ---
-layout: page
-title: Innersync • Alphapy Legal Hub
-permalink: /
+title: Innersync • Alphapy Documentation Hub
+description: Guides for the Innersync • Alphapy Discord bot (commands, API, configuration, schema, legal).
 ---
 
 # Innersync • Alphapy Documentation Hub

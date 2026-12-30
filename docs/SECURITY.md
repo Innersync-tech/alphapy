@@ -77,10 +77,11 @@ Tier constants: `AGENT_DAILY_SESSION_LIMIT` in `utils/premium_tiers.py`. See `do
 ### Request tracing and API observability (`api.py`)
 
 - `RequestObservabilityMiddleware` attaches/propagates `X-Request-ID` on every response.
-- `GET /api/observability` exposes rolling API/webhook metrics:
-  - request counts
+- `GET /api/observability` exposes a **60-second** in-process rolling window (`OBS_WINDOW_SECONDS`) of API/webhook metrics:
+  - `requests` / `sample_count` (in-window samples) and `window_seconds`
   - success rates
-  - latency percentiles (`p50`, `p95`, `p99`)
+  - latency percentiles (`p50` needs ≥5 samples; `p95`/`p99` need ≥20)
+  - Probe paths `/api/health`, `/api/observability`, `/api/metrics`, `/status`, `/health` are excluded (`_OBS_SKIP_PATHS`)
 - `GET /api/observability` now requires `X-Api-Key` (service key) and returns `503` when no service key is configured.
 
 This endpoint is intended for operational monitoring and troubleshooting.
@@ -102,7 +103,7 @@ This endpoint is intended for operational monitoring and troubleshooting.
 
 ### Owner/admin IDs (`config.py`)
 
-Bot owner and admin role IDs are loaded from environment variables `OWNER_IDS` and `ADMIN_ROLE_ID` (comma-separated integers). Hardcoding these values in source code is not allowed. The fallback defaults are left in place for backward compatibility, but must be overridden in production via env vars.
+Bot owner and admin role IDs are loaded from environment variables `OWNER_IDS` and `ADMIN_ROLE_ID` (comma-separated integers). Hardcoding these values in source code is not allowed. When unset, both lists are **empty** — there are no hardcoded fallback owner/admin IDs.
 
 ### Dependency security
 

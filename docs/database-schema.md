@@ -89,7 +89,7 @@ Scheduled reminders (recurring and one-off events).
 - `time` is the reminder trigger time (T−60), `call_time` is the event time (T0)
 - Premium: **manual** reminders with `image_url` require an active premium subscription for the creator
 - Embed-watcher flyers: send time fetches the origin message when `image_url` is empty (or a watcher row still holds a Discord CDN URL), the origin channel is the current announcements channel, and `created_by` equals that message's author. `list_active` selects those columns (including existing `created_by`). Origin ids alone are not enough (`/add_reminder link:` also stores them). No extra column.
-- GDPR (`/delete_my_data` / Supabase `USER_DELETED`): `created_by` is nulled and `message` is cleared. The guild schedule row may remain. Custom-command `response` text is not blanked (guild operational config).
+- GDPR (`/delete_my_data` via `utils/gdpr_railway_purge.py`): `created_by` is nulled and `message` is cleared. The guild schedule row may remain. Custom-command `response` text is not blanked (guild operational config). There is no inbound Supabase `USER_DELETED` webhook.
 
 ---
 
@@ -113,7 +113,7 @@ Premium subscription status (local fallback when Core-API is unavailable). **One
 - `idx_premium_subs_guild_status` on `(guild_id, status)`
 - `idx_premium_subs_one_active_per_user`: unique on `(user_id)` WHERE `status = 'active'` (enforces one active per user)
 
-**RLS (Supabase):** Row Level Security is enabled (migration 007). No policies are defined for `anon`/`authenticated`, so only the backend role (table owner / service role / superuser used by `DATABASE_URL`) can read or write. Direct Supabase client access with anon or authenticated keys sees no rows.
+**RLS (Railway Postgres):** Row Level Security is enabled on this **Railway** Alembic table (migration `007_premium_subs_rls` on `DATABASE_URL`). This is not a Supabase platform table. No policies are defined for `anon`/`authenticated`; only the backend role used by `DATABASE_URL` can read or write.
 
 **GDPR:** This table stores only access-control data (user_id, guild_id, tier, status, optional external ID, expiry). No payment details, email, or other PII are stored here.
 
@@ -247,7 +247,7 @@ Guild GDPR agreement acceptance (the "I Agree" button in the GDPR channel).
 
 ### `app_reflections`
 
-Plaintext reflections received from the App via Core-API webhook. Used for Grok context in user-self flows (e.g. `/growthcheckin` only; not used for ticket "Suggest reply" for privacy). Consent is validated by Core before the webhook is sent; revoke is handled via `POST /webhooks/revoke-reflection`.
+Plaintext reflections received from the App via Core-API webhook. Used for Grok context in user-self flows (e.g. `/growthcheckin` only; not used for ticket "Suggest reply" for privacy). Consent is validated by Core before the webhook is sent. Revoke/delete is handled by HMAC `POST /webhooks/revoke-reflection`, service `POST /api/reflections/revoke` (remaining-count proof), Discord `/unlink` / unlink webhook, and GDPR `/delete_my_data`.
 
 **Columns:**
 - `id` (SERIAL PRIMARY KEY)
@@ -262,7 +262,7 @@ Plaintext reflections received from the App via Core-API webhook. Used for Grok 
 - `idx_app_reflections_user_created` on `(user_id, created_at DESC)` for chronological queries (e.g. last 30 days).
 
 **Notes:**
-- Populated by `POST /webhooks/app-reflections`; hard-deleted by `POST /webhooks/revoke-reflection`, service `POST /api/reflections/revoke`, Discord `/unlink` / unlink webhook, and GDPR erasure (`utils/app_reflection_purge.py`). Per-reflection delete key is `reflection_id` (user_id optional). After a per-id delete, Alphapy reads back `count(*)` for that `reflection_id` (`remaining`); the service revoke returns it and HTTP 500s when `remaining > 0`. Unlink deletes every row for that Discord `user_id`.
+- Populated by `POST /webhooks/app-reflections`. Per-reflection hard-delete (revoke/unlink of a single journal) uses `utils/app_reflection_purge.py` (`POST /webhooks/revoke-reflection`, service `POST /api/reflections/revoke`, Discord `/unlink` / unlink webhook). Full-user GDPR erasure (`/delete_my_data`) uses `utils/gdpr_railway_purge.purge_railway_user_data()` (`DELETE FROM app_reflections WHERE user_id = …`), not the per-reflection purge module. Per-reflection delete key is `reflection_id` (user_id optional; `count` is rows deleted and may be more than one). After a per-id delete, Alphapy reads back `count(*)` for that `reflection_id` (`remaining`); the **service** revoke returns it and HTTP 500s when `remaining > 0`. The HMAC webhook does not return `remaining`. Unlink deletes every row for that Discord `user_id`.
 - This table lives on **Railway** (`DATABASE_URL`), not Supabase. Consent (`reflection_alphapy_consent`) lives on **Supabase Innersync**. There is no cascade — Core/App must call Alphapy after revoke or journal delete.
 - Existing orphans: read-only counts + unapplied cleanup in `docs/migrations/028_cleanup_orphaned_app_reflections.sql` (do not apply until the owner reviews counts).
 - Context loader (`gpt/context_loader.py`) reads from this table for user-self flows (e.g. `/growthcheckin`). Ticket "Suggest reply" does not use reflection context. Consent gating hides rows from Grok; it does not erase them.
@@ -294,7 +294,7 @@ Per-guild activity log and plaintext content for Discord `/growthcheckin` / `/gr
 
 **Notes:**
 - Content is stored on Railway so `/growthhistory` never depends on zero-knowledge encrypted Supabase `reflections`.
-- Purged on GDPR erasure (`/delete_my_data` and Supabase `USER_DELETED`).
+- Purged on GDPR erasure (`/delete_my_data` via `utils/gdpr_railway_purge.py`). There is no inbound Supabase `USER_DELETED` webhook.
 
 ---
 
@@ -402,6 +402,9 @@ Support ticket system data.
 - `idx_support_tickets_user_id` on `user_id`
 - `idx_support_tickets_status` on `status`
 - `idx_support_tickets_channel_id` on `channel_id`
+
+**Notes:**
+- Idle reminders and auto-close count elapsed days from `updated_at` (`idle_days_since` in `cogs/ticketbot.py`), not from `created_at`.
 
 ---
 
@@ -576,6 +579,8 @@ Guild-defined automated message responses with configurable trigger patterns.
 
 **Migration:** `010_add_custom_commands`
 
+**GDPR:** `/delete_my_data` nulls `created_by` and **retains** `response` (guild operational config), parallel to reminder schedule rows.
+
 ---
 
 ## Database Connection Architecture
@@ -647,7 +652,7 @@ All tables have appropriate indexes for common query patterns:
 ## Data Retention
 
 - **Health check history**: Auto-deletes records older than 30 days
-- **Audit logs**: No automatic cleanup (can be configured per guild)
+- **Audit logs** and **FAQ search logs**: Daily `RetentionCleanupCog` (`cogs/retention_cleanup.py`) deletes rows older than **90 days**
 - **Ticket summaries**: No automatic cleanup
 - **Other tables**: No automatic cleanup (manual maintenance recommended)
 
@@ -661,7 +666,7 @@ Reusable action definitions for the auto-moderation system. Referenced by rules 
 - `id` (SERIAL, PRIMARY KEY)
 - `guild_id` (BIGINT, NOT NULL): Discord guild ID
 - `action_type` (TEXT, NOT NULL): `delete`, `warn`, `mute`, `timeout`, `ban`
-- `severity` (INTEGER, DEFAULT 1): Severity level (1–5)
+- `severity` (INTEGER, DEFAULT 1): Severity level (1–10; `/automod set_severity` uses `app_commands.Range[int, 1, 10]`)
 - `config` (JSONB, NOT NULL): Action-specific config (e.g. timeout duration)
 - `is_premium` (BOOLEAN, DEFAULT false): Whether this action requires premium
 - `created_by` (BIGINT): User ID who created the action
@@ -922,7 +927,7 @@ Daily activity streak per user per guild.
 
 ## Supabase tables (platform — not Railway)
 
-These tables live in **Supabase Postgres** (Core migrations). Alphapy accesses them via service role only.
+These tables live in **Supabase Postgres** (Core migrations). Alphapy accesses them via PostgREST with the service-role key. New public tables need an explicit `grant … to service_role` in the Core migration (from 2026-10-30 Supabase no longer auto-grants). See `AGENTS.md` § Supabase Data API.
 
 ### `agent_sessions`
 
@@ -935,8 +940,8 @@ One row per `/agent` invocation. Migration: `Innersync_Core/supabase/0020_agent_
 - `guild_id` (TEXT, nullable)
 - `agent_name` (TEXT, NOT NULL): e.g. `reflection`
 - `status` (TEXT): Core CHECK allows `active`, `completed`, `failed`, `cancelled` (`Innersync_Core/supabase/0020_agent_sessions_memory.sql`). Alphapy writes `active` on start and `completed` on `/agent end` (`agents/memory.py`); it does not currently set `failed` or `cancelled`.
-- `summary` (TEXT): Tier-2-conform distilled labels (not raw LLM output)
-- `memory_patch` (JSONB): Patches applied to `agent_memory` after run
+- `summary` (TEXT): Critical-path `complete_session()` writes `(last_assistant or "Session ended.")[:500]`. Distilled Tier-2 labels are written only if background finalize succeeds (`agents/runtime.py`).
+- `memory_patch` (JSONB): Patches applied to `agent_memory` after run, plus optional `session_insight_snapshot` (≤5 insight chips for App timeline; `SESSION_INSIGHT_SNAPSHOT_KEY` in `agents/tier2.py`)
 - `metadata` (JSONB): e.g. `source: discord_slash`
 - `started_at`, `completed_at`, `updated_at` (TIMESTAMPTZ)
 

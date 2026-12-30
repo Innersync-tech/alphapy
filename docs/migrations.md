@@ -218,7 +218,7 @@ Tables added across all migrations:
 | `013` | Cleanup stale `bot_settings` rows (embedwatcher, guild.module_status, module_status.gdpr, system.onboarding_channel_id) |
 | `014` | `gpt_usage` |
 | `015` | `premium_subs.expiry_warning_sent_at` |
-| `016` | `gdpr_acceptance`, `config_audit_log` |
+| `016` | `gdpr_acceptance` (also drops `terms_acceptance.ip_address`). Settings audit trail is `settings_history` (since `001_initial_schema`); there is no `config_audit_log` table. |
 | `017` | `verification_tickets.payment_date` |
 | `018` | `gdpr_acceptance.guild_id` |
 | `019` | `growth_checkins` |

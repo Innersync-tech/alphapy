@@ -6,7 +6,7 @@ permalink: /terms-of-service/
 
 # Innersync • Alphapy Bot Terms of Service
 
-_Last updated: 2026-09-22_
+_Last updated: 2026-12-30_
 
 Thank you for using the Innersync • Alphapy Discord Bot (“**Innersync • Alphapy**”, “**Bot**”, “**we**”, “**us**”, “**our**”). These Terms of Service (“**Terms**”) set out the rules that govern how you access and use the Bot and its related functionality, including our pricing and information website at **pricing.alphapy.innersync.tech** (the "**Pricing Site**"). By inviting the Bot to a Discord server, configuring it, interacting with any of its commands, or visiting or using the Pricing Site, you agree to be bound by these Terms. If you do not agree, do not use the Bot or the Pricing Site.
 
@@ -26,7 +26,7 @@ Innersync • Alphapy offers modular features designed for community management 
 - **Reminder tools**: automated reminders based on embeds, schedules, or manual input.
 - **AI interactions**: Grok-powered commands such as `/learn_topic` and `/growthcheckin`.
 - **Ticketing and utilities**: invite tracking, moderation helpers, and export tools.
-- **GDPR support**: commands to export onboarding data and future deletion tooling.
+- **GDPR support**: commands to export onboarding data, and `/delete_my_data` to delete certain bot data linked to your Discord ID (for example onboarding responses, support tickets, and growth check-ins). Some records are anonymized or retained, including premium subscription records. Discord and web accounts are not affected.
 - **Premium features**: enhanced capabilities including image reminders, live session presets, and premium AI modes (subscription required).
 
 We may update, add, or remove features without prior notice. Some functionality may rely on third-party APIs (e.g., the AI model provider, Discord) and their availability.

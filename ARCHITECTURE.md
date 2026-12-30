@@ -45,8 +45,10 @@
 ## Observability, Security & Testing
 - Request observability in FastAPI via `RequestObservabilityMiddleware`:
   - `X-Request-ID` propagation for correlation
-  - rolling latency percentiles (p50/p95/p99)
+  - 60-second in-process rolling window (`OBS_WINDOW_SECONDS`) for API and webhook samples (`sample_count` / `window_seconds` on `GET /api/observability`)
+  - rolling latency percentiles (p50/p95/p99; gated on min sample counts)
   - success-rate tracking for API routes and webhook routes
+  - health/metrics probe paths are excluded from the sample window (`_OBS_SKIP_PATHS`)
 - Operational logs (in-memory buffer) + telemetry to Mind dashboard
 - Input sanitization via `utils/sanitizer.py` to guard against injection/spam
 - Rate limiting on Discord side and FastAPI IP middleware

@@ -33,14 +33,14 @@ This applies even when the user speaks Dutch in chat or in instructions. Keep al
 ---
 
 ## 📣 Agent: EmbedReminderWatcher
-- **Path**: `cogs/embed_watcher.py`
-- **Purpose**: Detects new embeds in the announcements channel and automatically creates reminders
-- **Triggers**: `on_message` → embed parsing
+- **Path**: `cogs/embed_watcher.py`, `utils/embed_parser.py`, `utils/reminder_flyer.py`
+- **Purpose**: Detects new announcement embeds (and optional plain-text posts when `embedwatcher.non_embed_enabled`) and automatically creates reminders
+- **Triggers**: `on_message` → embed or plain-text parsing
 - **Storage**: PostgreSQL (reminders table)
 - **Enable gate**: `embedwatcher.enabled` (default true). When false, the watcher does not create reminders; shared `MODULE_DISABLED_MSG` for related user surfaces. See `docs/configuration.md` module enable contract.
-- **Special parsing**: Title, time, days, location via NLP
+- **Special parsing**: Title, time, days, location via NLP. Shared parser is `utils/embed_parser.py`. Plain-text announcements prefer a first line starting with 📢 as the title; 🕢 / 📍 lines feed time and location; Discord mentions are stripped before the title/body split (`extract_plain_text_title_description()`).
 - **Helper**: `parse_embed_for_reminder()` + `_short_title_for_reminder_name()` + `extract_plain_text_title_description()` (plain-text announcements)
-- **Flyer**: no extra DB column. Send path uses `list_active` columns including `created_by`. Stored non-CDN `image_url` is passed through. Empty `image_url`, or a watcher row with a Discord CDN URL, fetches that exact origin message when `origin_channel_id` is the guild's `embedwatcher.announcements_channel_id` and `created_by` equals the origin author. Not premium-gated. No flyer / deleted origin → send without an image (or keep the stored CDN URL). Settings lookup errors keep a stored image. Does not scan history, follow replies, or reuse another reminder's image. Dashboard custom `image_url` on a watcher row is honoured. Manual image create stays premium-gated.
+- **Flyer**: no extra DB column. Send-time resolution lives in `utils/reminder_flyer.py`. Send path uses `list_active` columns including `created_by`. Stored non-CDN `image_url` is passed through. Empty `image_url`, or a watcher row with a Discord CDN URL, fetches that exact origin message when `origin_channel_id` is the guild's `embedwatcher.announcements_channel_id` and `created_by` equals the origin author. Not premium-gated. No flyer / deleted origin → send without an image (or keep the stored CDN URL). Settings lookup errors keep a stored image. Does not scan history, follow replies, or reuse another reminder's image. Dashboard custom `image_url` on a watcher row is honoured. Manual image create stays premium-gated.
 - **Message formatting**: `_format_message_paragraphs()` for readable paragraphs + timezone bullet splits
 - **Logging**: Guild `system.log_channel_id` with `safe_embed_text(..., 1024)`. Failed parse attempts go to `embedwatcher.failed_parse_log_channel_id` when set (Dashboard Embed Watcher; no slash command), else the same system log channel.
 - **Known Issues**: Timezone parsing is critical
@@ -48,7 +48,7 @@ This applies even when the user speaks Dutch in chat or in instructions. Keep al
 ---
 
 ## 🧾 Agent: ReminderManager
-- **Path**: `cogs/reminders.py`, `utils/reminder_quota.py`, `dashboard_guild_crud.py` (Sprint 3b)
+- **Path**: `cogs/reminders.py`, `utils/reminder_quota.py`, `utils/reminder_flyer.py`, `dashboard_guild_crud.py` (Sprint 3b)
 - **Purpose**: Slash commands for manual reminder management + dashboard guild CRUD
 - **Commands**: `/add_reminder`, `/add_live_session`, `/edit_live_session`, `/delete_live_session`, `/reminder_list`, `/reminder_edit`, `/reminder_delete`
 - **LiveSessionPresets**: `/add_live_session` creates a recurring live-session reminder (fixed message, optional image; premium for images); `/edit_live_session` and `/delete_live_session` manage preset entries directly
@@ -57,6 +57,18 @@ This applies even when the user speaks Dutch in chat or in instructions. Keep al
 - **Dashboard**: Sprint 3b routes under `/api/dashboard/{guild_id}/reminders*`; `channel_id` must belong to the guild (`_ensure_channel_in_guild` → `400` / `503`)
 - **Interaction**: Shares parser with EmbedReminderWatcher
 - **Embeds**: Title max 240 chars, location max 1024 chars
+
+---
+
+## 🎫 Agent: TicketBot
+- **Path**: `cogs/ticketbot.py`, `cogs/configuration.py`
+- **Purpose**: Guild support tickets with persistent channel buttons, idle reminders, optional Grok summaries, and FAQ proposals
+- **Commands**: `/ticket`, `/ticket_panel_post`, `/ticket_stats`, `/ticket_status` (`id`, optional `escalate_to`); admin `/ticketbot show|set_category|set_staff_role|set_escalation_role|set_idle_ping_staff`
+- **Channel UI**: Persistent `TicketActionView` (`timeout=None`, `bot.add_view`) — Claim, Close, Wait for user, Escalate, **Archive ticket** (post-close; deletes the channel), **Suggest reply** (staff, ephemeral Grok draft; no reflection context). After restart, `ticket_id` is resolved from `support_tickets.channel_id`. Panel **Create ticket** (`ticket_open_btn` / `TicketOpenView`) is also persistent. `/ticket_stats` `StatsView` buttons (`stats_7d` / `stats_30d` / all-time) use a short timeout and are **not** restart-safe.
+- **Idle loop**: Uses `support_tickets.updated_at` for elapsed idle days (`idle_days_since`). After `ticketbot.idle_days_threshold` (default 5, Dashboard/API; min 1 / max 30) the creator is DM'd (Close Ticket / Keep Open via persistent `IdleTicketView`) and mentioned in-channel; staff role ping is gated by `ticketbot.idle_ping_staff` (default on; `/ticketbot set_idle_ping_staff`). Auto-close after `ticketbot.auto_close_days_threshold` (default 14; min 1 / max 90).
+- **Storage**: Railway `support_tickets`, `ticket_summaries`
+- **Premium**: Ticket Grok summaries gated on `guild_has_premium()`
+- **Enable gate**: `ticketbot.enabled` (default on). When off, member ticket start refuses with `MODULE_DISABLED_MSG`; admin `/ticketbot` config stays available.
 
 ---
 
@@ -80,7 +92,7 @@ This applies even when the user speaks Dutch in chat or in instructions. Keep al
 - **Storage**: Each `/growthcheckin` inserts `goal` / `obstacle` / `feeling` / `grok_response` into Railway `growth_checkins` (canonical). Optional Supabase `reflections` sync remains for AI context when a profile is linked — **not** the Hermit progress source of truth.
 - **Hermit/Core broker**: `GET /api/hermit/growth-checkins` (service `API_KEY`) exposes Railway rows for Core `GET /integrations/hermit/growthcheckins`.
 - **Admin config**: `/growth set_channel [#channel]` — provide a channel to set it, or omit to clear the configuration.
-- **GDPR**: `growth_checkins` purged with other Railway PII via `/delete_my_data` and Supabase `USER_DELETED`.
+- **GDPR**: `growth_checkins` purged with other Railway PII via `/delete_my_data` (`utils/gdpr_railway_purge.py`). There is no inbound Supabase `USER_DELETED` webhook.
 
 ---
 
@@ -94,7 +106,7 @@ This applies even when the user speaks Dutch in chat or in instructions. Keep al
 - **Safety policy**: `agents/policy.py` (`AGENT_SAFETY_RULES` + `build_agent_system_prompt()`); see `docs/agents-safety-guidelines.md` and [Innersync-meta AGENT-SAFETY-POLICY](https://github.com/Innersync-tech/Innersync-meta/blob/main/AGENT-SAFETY-POLICY.md)
 - **Agents**: `reflection` (journal sync; trade agents deferred)
 - **Skills**: `inner_voice`, `inner_critic_dialogue`, `avoidance_processor`, `fatigue_check`, `chain_breaker_micro`, `journal_sync`
-- **Tier 2 dialogue skills**: mirror inner-conflict patterns + one micro-step; avoidance/chain-break skills may append validated insights on `/agent end` when learning is enabled
+- **Tier 2 dialogue skills**: mirror inner-conflict patterns + one micro-step. Only `avoidance_processor` and `chain_breaker_micro` set `skill_insight_candidates` (`inner_critic_dialogue` does not append insights). The skill second patch on `/agent end` requires `learn_from_shared_enabled(prefs)` **and** active consent IDs **and** non-empty journal context — `learn_from_patterns` / `agent_writeback_enabled` alone do not gate it.
 - **Session timeline**: `agent_sessions.memory_patch.session_insight_snapshot` (max 5 insight chips per session for App BFF)
 - **Memory Vault graph push**: on `/agent end`, Tier-2 insight labels (+ `active_themes`) → Core `POST /integrations/platform/agent-graph/write` (`source=agent_chat`, `theme_source=tier2`, metadata only). Gate: `ALPHAPY_MEMORY_GRAPH_PUSH` (default on when `CORE_API_URL` + `ALPHAPY_SERVICE_KEY` set). Fail-open — never blocks session end. Client: `utils/core_agent_graph.py` (`theme_key` parity with Core `_theme_key`).
 - **Tier-2 distill catalog**: `/agent end` injects current `derived_profile.insights` (≤20) into the same Grok distill call. Same lived mechanism → exact stored label (`+0.08`); different friction or doubt → new label. Catalog language is sticky (first write wins); locale only invents a phrase when the mechanism is new. No cosine merge. Distill defines `trigger` (cue that sets a pattern off) vs `habit` (what you then do) so new insights can fill the Triggers group.
@@ -132,7 +144,7 @@ This applies even when the user speaks Dutch in chat or in instructions. Keep al
 - **Flow**: Admin runs `/gdpr post` → embed posted and pinned in configured channel → members click "I Agree" → acceptance stored in `gdpr_acceptance` (scoped by `guild_id`)
 - **Logging**: Accept button posts to that guild's `system.log_channel_id`. Confirmed `/delete_my_data` posts only to the home guild (`MAIN_GUILD_ID`) log channel (user mention + id; no payload of deleted data)
 - **Dashboard**: `GET /api/dashboard/{guild_id}/gdpr` returns `{ acceptance_count }` (Railway DB)
-- **Self-service erasure**: `/delete_my_data` in `cogs/delete_my_data.py` — two-step confirmation; purges Railway PII (including `alphapy_discord_links` and reminder `message` bodies) + Supabase agent memory via `purge_agent_user_data()`
+- **Self-service erasure**: `/delete_my_data` in `cogs/delete_my_data.py` — two-step confirmation; Railway PII purge is `utils/gdpr_railway_purge.purge_railway_user_data()` (including `alphapy_discord_links` and reminder `message` bodies) + Supabase agent memory via `purge_agent_user_data()`. Live erasure trigger is `/delete_my_data` only (no inbound `USER_DELETED` webhook).
 
 ---
 
@@ -189,11 +201,12 @@ This applies even when the user speaks Dutch in chat or in instructions. Keep al
 
 ---
 
-## �💡 Contextual FYI tips
-- **Path**: `utils/fyi_tips.py`
+## 💡 Contextual FYI tips
+- **Path**: `utils/fyi_tips.py`, `utils/discord_channels.py`
 - **Purpose**: One-time context-sensitive tips on first events per guild (24h cooldown)
 - **Enable gate**: `fyi.enabled` (default true)
 - **Phase 1 live**: `first_guild_join`, `first_onboarding_done`, `first_config_wizard_complete`, `first_reminder`, `first_ticket`
+- **Obfuscated channels**: `on_guild_join` skips obfuscated `system_channel` / `text_channels` when picking the first-join FYI target (`is_obfuscated_channel`, same helper as dashboard discord-meta)
 
 ---
 
@@ -209,7 +222,7 @@ This applies even when the user speaks Dutch in chat or in instructions. Keep al
 - **Path**: `api.py`, `agents/http_routes.py`, `hermit_api.py`, `dashboard_guild_crud.py`
 - **Purpose**: Exposes reminders, agent sessions, Hermit broker data, and realtime metrics for Mind/App/Core
 - **API**: Dashboard guild CRUD for reminders / engagement / custom-commands lives in `dashboard_guild_crud.py` (`verify_dashboard_discord_admin`); control-panel proxies via `lib/alphapyDashboardProxy.ts` (Sprint 3b).
-- **Discord meta**: `GET /api/dashboard/{guild_id}/discord-meta` — channels + assignable roles for pickers. Omits obfuscated channels the bot cannot view (`___hidden___` / `CHANNEL_OBFUSCATED`; Discord mandatory 16 Nov 2026).
+- **Discord meta**: `GET /api/dashboard/{guild_id}/discord-meta` — channels + assignable roles for pickers. Omits obfuscated channels the bot cannot view (`___hidden___` / `CHANNEL_OBFUSCATED`; Discord mandatory 16 Nov 2026). Filter helper: `utils/discord_channels.py` (`is_obfuscated_channel`).
 - **Cache reload**: `POST /api/dashboard/{guild_id}/settings/invalidate-cache` after Dashboard Disable / settings writes
 - **Snowflake JSON**: GET settings / automod settings return Discord snowflakes as **strings** (`_coerce_dashboard_setting_value`); unwraps legacy quoted JSONB encodings
 - **Observability**: `GET /api/observability` includes `hermit_context` stats from `get_hermit_context_stats()`
@@ -304,17 +317,18 @@ This applies even when the user speaks Dutch in chat or in instructions. Keep al
 - **Purpose**: Automatically notify the main guild when Terms of Service or Privacy Policy documents change on main. A GitHub Action detects changes to `docs/terms-of-service.md` or `docs/privacy-policy.md`, extracts version dates, and fires `POST /webhooks/legal-update`.
 - **Webhooks**:
   - `POST /webhooks/legal-update`: payload `documents` (array of `"tos"` / `"pp"`), `tos_version`, `pp_version`. Posts rich embeds in the configured channel. HMAC via `X-Webhook-Signature`; optional `LEGAL_UPDATE_WEBHOOK_SECRET`.
+- **Dispatch**: Embeds are posted via `asyncio.run_coroutine_threadsafe` on the Discord bot event loop (same pattern as founder DMs). Failed sends return non-200 so GitHub Action `notify-legal-update.yml` fails: `503` bot not ready, `500` post failure, `504` 15s timeout.
 - **Channel resolution**: uses `LEGAL_UPDATES_CHANNEL_ID` env var; falls back to `system.log_channel_id` for `MAIN_GUILD_ID`.
 - **Config**: `LEGAL_UPDATE_WEBHOOK_SECRET`, `LEGAL_UPDATES_CHANNEL_ID` (see `docs/configuration.md`)
 
 ---
 
-## �� Agent: App Reflections (Plaintext from Core)
+## 📔 Agent: App Reflections (Plaintext from Core)
 - **Path**: `webhooks/app_reflections.py`, `webhooks/revoke_reflection.py`, `utils/app_reflection_purge.py`, `reflection_revoke_api.py`, `webhooks/reflection_payload.py`, `gpt/context_loader.py`
 - **Purpose**: Receive plaintext reflections from App via Core-API webhook; store in `app_reflections`; use in `/growthcheckin` and **`/agent` reflection skill** (`journal_sync`). Not used for ticket "Suggest reply" (privacy: reflections stay out of admin-only, ephemeral ticket actions).
 - **Storage**: Railway `app_reflections` (`user_id` Discord snowflake, `reflection_id`, `plaintext_content` JSONB). No embeddings and no Discord message copies of the share payload.
 - **Data flow**: User opts in per reflection in App → App decrypts client-side → Core logs `reflection_alphapy_consent` → Core POSTs signed webhook → Alphapy upserts `app_reflections`. Alphapy never receives or decrypts encrypted vault content.
-- **Revoke / delete**: Hard-delete by `reflection_id` (identity optional). HMAC `POST /webhooks/revoke-reflection` plus service `POST /api/reflections/revoke` (`X-API-Key` = `API_KEY`). After delete, Alphapy reads back `count(*)` for that `reflection_id` and the service endpoint returns `{ status, count, remaining, tier2_purged }` (`remaining > 0` → HTTP 500; `remaining == 0` with `count == 0` is idempotent). Tier-2 Patterns insights are dropped only when `purge_patterns: true` (journal delete) or when there is no active `reflection_patterns_consent` row. Alphapy-share revoke / unlink / bot-sharing off must leave Patterns alone. Core/App must await the service revoke after revoke-share or journal delete — consent-row edits on Supabase do not cascade to Railway. The HMAC webhook stays a second shot, not the proof.
+- **Revoke / delete**: Hard-delete by `reflection_id` (identity optional; `count` is rows deleted and may be more than one). HMAC `POST /webhooks/revoke-reflection` plus service `POST /api/reflections/revoke` (`X-API-Key` = `API_KEY`). After delete, Alphapy reads back `count(*)` for that `reflection_id` and the **service** endpoint returns `{ status, count, remaining, tier2_purged }` (`remaining > 0` → HTTP 500; `remaining == 0` with `count == 0` is idempotent). The HMAC webhook returns only `{ status, count }` and is not leftover-row proof. Tier-2 Patterns insights are dropped only when `purge_patterns` is set (journal delete) or when there is no active `reflection_patterns_consent` row. Alphapy-share revoke / unlink / bot-sharing off must leave Patterns alone. Core/App must await the service revoke after revoke-share or journal delete — consent-row edits on Supabase do not cascade to Railway. `purge_app_reflection_copy()` may also forward revoke to `{DASHBOARD_BASE_URL}` with `GDPR_WEBHOOK_SECRET` (`utils.dashboard_webhooks.forward_revoke_reflection`).
 - **Webhooks**:
   - `POST /webhooks/app-reflections`: payload `user_id` (Discord snowflake int), `reflection_id`, `plaintext_content` (JSON object). Upsert into `app_reflections`. HMAC via `X-Webhook-Signature`; secret `APP_REFLECTIONS_WEBHOOK_SECRET`.
   - `POST /webhooks/revoke-reflection`: payload `reflection_id` (required), `user_id` (optional), `purge_patterns` (optional, default false). DELETE from `app_reflections`. Same signature pattern.

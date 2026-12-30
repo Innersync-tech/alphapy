@@ -181,8 +181,8 @@ Migration: `Innersync_Core/supabase/0020_agent_sessions_memory.sql` (+ `0023_age
 
 1. `/agent start` → `create_session` (status `active`) → first LLM turn → rows in `agent_session_messages`
 2. `/agent continue` → load message history → LLM → append turn
-3. `/agent end` → Tier 2 distill when consented **or** `agent_writeback_enabled` + transcript (`session_end_distill_allowed()`). Catalog-in-prompt reuses exact stored labels for the same lived mechanism (keep-apart on doubt; do not translate stored labels). Locale only invents a new phrase when the mechanism is new. `INSIGHT_TYPE_RULES` types a cue as `trigger` and a reaction as `habit` (two insights when both are present). Shared `INSIGHT_TYPE_RULES` also feed `avoidance_processor` skill distill. Then `patch_user_memory` (Tier 3) → `complete_session` → delete `agent_session_messages`
-4. `emit_hermit_event(gpt_command)` fires on **end**, not on start
+3. `/agent end` **critical path** (`end_agent_session()`): `patch_user_memory` (Tier 3 `session_count++`) → `complete_session()` with a quick summary from last assistant text → delete `agent_session_messages` → return. Distill (when `session_end_distill_allowed()`), dialogue skills, `session_insight_snapshot`, a second `complete_session()`, and Memory Vault graph push run in `_finalize_session_end_background()`. Catalog-in-prompt reuses exact stored labels for the same lived mechanism (keep-apart on doubt; do not translate stored labels). Locale only invents a new phrase when the mechanism is new. `INSIGHT_TYPE_RULES` types a cue as `trigger` and a reaction as `habit` (two insights when both are present). Shared `INSIGHT_TYPE_RULES` also feed `avoidance_processor` skill distill. Only `avoidance_processor` and `chain_breaker_micro` append skill insights; that second patch also needs `learn_from_shared` + consent + journal context.
+4. `emit_hermit_event(gpt_command)` fires from `cogs/agents.py` **after** the fast return, not on start. Graph write is Core `POST /integrations/platform/agent-graph/write` (`utils/core_agent_graph.py`, gated by `ALPHAPY_MEMORY_GRAPH_PUSH`); fail-open and never blocks session end.
 
 `run_agent_session(finalize=True)` remains for tests — start + end in one call.
 
@@ -204,7 +204,7 @@ Insight `type` is one of `theme | emotion | goal | habit | trigger`. App vault g
 | `guild_id` | text nullable | Multi-guild scope |
 | `agent_name` | text | e.g. `reflection` |
 | `status` | text | Core CHECK: `active`, `completed`, `failed`, `cancelled`. Alphapy writes `active` / `completed` only. |
-| `summary` | text nullable | Tier-2-conform distilled labels only (not raw LLM text) |
+| `summary` | text nullable | Critical path writes last assistant text (500 chars). Distilled labels only if background finalize succeeds. |
 | `memory_patch` | jsonb | Delta applied this session; includes optional `session_insight_snapshot` (insight id/type/label chips for App timeline) |
 | `metadata` | jsonb | Source, skill flags |
 | `started_at` / `completed_at` / `updated_at` | timestamptz | Audit |
