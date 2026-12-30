@@ -54,6 +54,7 @@ TABLES_TO_DELETE: tuple[tuple[str, str], ...] = (
     ("engagement_weekly_results", "user_id"),
     ("engagement_streaks", "user_id"),
     ("verification_tickets", "user_id"),
+    ("faq_search_logs", "user_id"),
 )
 
 # Shared guild/ops rows: keep the row, clear this user's id.
@@ -69,12 +70,14 @@ NULL_USER_COLUMNS: tuple[tuple[str, str], ...] = (
     ("automod_actions", "created_by"),
     ("bot_settings", "updated_by"),
     ("settings_history", "changed_by"),
+    ("support_tickets", "archived_by"),
+    ("ticket_metrics", "triggered_by"),
+    ("faq_entries", "created_by"),
 )
 
 # Declared in schema with a user-link column, but not deleted or nulled here.
 RETAINED_USER_LINKS: tuple[tuple[str, str], ...] = (
     ("premium_subs", "user_id"),
-    ("faq_search_logs", "user_id"),
 )
 
 # Added after the original purge list. Skipped when table/column is absent.
@@ -96,6 +99,10 @@ SCHEMA_OPTIONAL_LINKS: frozenset[tuple[str, str]] = frozenset(
         ("automod_actions", "created_by"),
         ("bot_settings", "updated_by"),
         ("settings_history", "changed_by"),
+        ("support_tickets", "archived_by"),
+        ("ticket_metrics", "triggered_by"),
+        ("faq_entries", "created_by"),
+        ("faq_search_logs", "user_id"),
     }
 )
 

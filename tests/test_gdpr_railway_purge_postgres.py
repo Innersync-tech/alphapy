@@ -48,6 +48,7 @@ async def test_purge_railway_against_alembic_schema() -> None:
             )
             await conn.execute("DROP TABLE IF EXISTS invite_tracker")
             await conn.execute("DROP TABLE IF EXISTS verification_tickets")
+            await conn.execute("DROP TABLE IF EXISTS ticket_metrics")
             await conn.execute(
                 """
                 TRUNCATE TABLE
@@ -317,7 +318,7 @@ async def _assert_alembic_purge(conn) -> None:
     ) == 1
     assert await conn.fetchval(
         "SELECT COUNT(*) FROM faq_search_logs WHERE user_id = $1", USER_A
-    ) == 1
+    ) == 0
     assert await conn.fetchval(
         "SELECT to_regclass('public.invite_tracker')"
     ) is None
@@ -369,6 +370,39 @@ async def _assert_runtime_tables_optional_then_present(conn, pool) -> None:
     ) == 0
 
     await conn.execute(
+        "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS archived_by BIGINT"
+    )
+    await conn.execute(
+        "UPDATE support_tickets SET archived_by = $1 WHERE user_id = $2",
+        USER_A,
+        USER_B,
+    )
+    await conn.execute(
+        """
+        CREATE TABLE ticket_metrics (
+            id BIGSERIAL PRIMARY KEY,
+            snapshot JSONB,
+            scope TEXT,
+            counts JSONB,
+            average_cycle_time BIGINT,
+            triggered_by BIGINT,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """
+    )
+    await conn.execute(
+        "INSERT INTO ticket_metrics (snapshot, scope, counts, triggered_by) "
+        "VALUES ('{}'::jsonb, '7d', '{}'::jsonb, $1)",
+        USER_A,
+    )
+    await conn.execute(
+        "ALTER TABLE faq_entries ADD COLUMN IF NOT EXISTS created_by BIGINT"
+    )
+    await conn.execute(
+        "INSERT INTO faq_entries (summary, created_by) VALUES ('keep text', $1)",
+        USER_A,
+    )
+    await conn.execute(
         "ALTER TABLE verification_tickets ADD COLUMN resolved_by_user_id BIGINT"
     )
     await conn.execute(
@@ -385,3 +419,12 @@ async def _assert_runtime_tables_optional_then_present(conn, pool) -> None:
     )
     assert row["user_id"] == USER_B
     assert row["resolved_by_user_id"] is None
+    assert await conn.fetchval(
+        "SELECT archived_by FROM support_tickets WHERE user_id = $1", USER_B
+    ) is None
+    assert await conn.fetchval(
+        "SELECT triggered_by FROM ticket_metrics LIMIT 1"
+    ) is None
+    faq = await conn.fetchrow("SELECT summary, created_by FROM faq_entries LIMIT 1")
+    assert faq["summary"] == "keep text"
+    assert faq["created_by"] is None

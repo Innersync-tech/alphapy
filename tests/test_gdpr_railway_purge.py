@@ -23,6 +23,7 @@ _SCHEMA_GLOBS = (
     "cogs/verification.py",
     "cogs/faq.py",
     "cogs/onboarding.py",
+    "cogs/ticketbot.py",
     "utils/settings_service.py",
 )
 
@@ -33,6 +34,14 @@ _CREATE_TABLE_HEAD_RE = re.compile(
 _ALTER_ADD_RE = re.compile(
     r"ALTER TABLE(?: IF EXISTS)?\s+(\w+)\s+ADD COLUMN(?: IF NOT EXISTS)?\s+(\w+)",
     re.IGNORECASE,
+)
+_INSERT_INTO_RE = re.compile(
+    r"INSERT INTO\s+(\w+)\s*\(([^)]+)\)",
+    re.IGNORECASE,
+)
+_UPDATE_SET_RE = re.compile(
+    r"UPDATE\s+(\w+)\s+SET\s+(.+?)(?:\s+WHERE\b|\s*$)",
+    re.IGNORECASE | re.DOTALL,
 )
 _TABLE_CONSTRAINT_PREFIXES = ("PRIMARY", "UNIQUE", "CONSTRAINT", "CHECK", "FOREIGN")
 
@@ -119,6 +128,16 @@ def iter_declared_user_links() -> set[tuple[str, str]]:
         for table, column in _ALTER_ADD_RE.findall(text):
             if column in USER_LINK_COLUMN_NAMES:
                 found.add((table, column))
+        for table, cols in _INSERT_INTO_RE.findall(text):
+            for raw in cols.split(","):
+                name = raw.strip().split()[0] if raw.strip() else ""
+                if name in USER_LINK_COLUMN_NAMES:
+                    found.add((table, name))
+        for table, set_clause in _UPDATE_SET_RE.findall(text):
+            for assignment in _split_column_defs(set_clause):
+                name = assignment.split("=", 1)[0].strip()
+                if name in USER_LINK_COLUMN_NAMES:
+                    found.add((table, name))
     return found
 
 
@@ -158,7 +177,7 @@ async def test_purge_railway_deletes_invite_engagement_and_verification_rows() -
             "DELETE FROM" in s and table in s for s in sqls
         ), f"expected DELETE FROM {table}"
     assert "premium_subs" not in joined
-    assert "faq_search_logs" not in joined
+    assert any("DELETE FROM" in s and "faq_search_logs" in s for s in sqls)
     assert "engagement_og_setup" not in joined
     assert "engagement_weekly_awards" not in joined
 
@@ -171,6 +190,9 @@ async def test_purge_railway_anonymizes_shared_guild_columns() -> None:
     assert any("UPDATE engagement_challenges" in s and "winner_id = NULL" in s for s in sqls)
     assert any("UPDATE verification_tickets" in s and "resolved_by_user_id = NULL" in s for s in sqls)
     assert any("UPDATE support_tickets" in s and "claimed_by = NULL" in s for s in sqls)
+    assert any("UPDATE support_tickets" in s and "archived_by = NULL" in s for s in sqls)
+    assert any("UPDATE ticket_metrics" in s and "triggered_by = NULL" in s for s in sqls)
+    assert any("UPDATE faq_entries" in s and "created_by = NULL" in s for s in sqls)
     assert any("UPDATE automod_logs" in s and "moderator_id = NULL" in s for s in sqls)
     assert any("UPDATE automod_rules" in s and "created_by = NULL" in s for s in sqls)
     assert any("UPDATE automod_actions" in s and "created_by = NULL" in s for s in sqls)
@@ -185,6 +207,10 @@ async def test_purge_railway_skips_runtime_tables_when_missing() -> None:
     sqls = _sqls(conn)
     assert all("invite_tracker" not in s for s in sqls)
     assert all("verification_tickets" not in s for s in sqls)
+    assert all("faq_search_logs" not in s for s in sqls)
+    assert all("ticket_metrics" not in s for s in sqls)
+    assert all("archived_by" not in s for s in sqls)
+    assert all("faq_entries" not in s for s in sqls)
     assert any("DELETE FROM onboarding" in s for s in sqls)
     conn.fetch.assert_awaited_once()
 
@@ -370,7 +396,8 @@ def test_confirmation_copy_matches_purge_coverage() -> None:
 
     assert "all your personal data" not in DELETE_MY_DATA_CONFIRMATION.lower()
     assert "faq search history" not in DELETE_MY_DATA_CONFIRMATION.lower()
-    assert "faq search logs are not stored per discord user" in DELETE_MY_DATA_CONFIRMATION.lower()
+    assert "faq search logs linked to your discord id are deleted" in DELETE_MY_DATA_CONFIRMATION.lower()
+    assert "archived" in DELETE_MY_DATA_CONFIRMATION.lower()
     assert "invite" in DELETE_MY_DATA_CONFIRMATION.lower()
     assert "engagement" in DELETE_MY_DATA_CONFIRMATION.lower()
     assert "verification" in DELETE_MY_DATA_CONFIRMATION.lower()
@@ -399,7 +426,10 @@ def test_user_linked_schema_columns_are_classified_for_purge() -> None:
     assert not missing, f"user-linked columns not classified for purge: {sorted(missing)}"
     assert not extra, f"classified columns not present in schema DDL: {sorted(extra)}"
     assert ("premium_subs", "user_id") in RETAINED_USER_LINKS
-    assert ("faq_search_logs", "user_id") in RETAINED_USER_LINKS
+    assert ("faq_search_logs", "user_id") in TABLES_TO_DELETE
+    assert ("support_tickets", "archived_by") in NULL_USER_COLUMNS
+    assert ("ticket_metrics", "triggered_by") in NULL_USER_COLUMNS
+    assert ("faq_entries", "created_by") in NULL_USER_COLUMNS
     assert ("invite_tracker", "user_id") in TABLES_TO_DELETE
     assert ("verification_tickets", "user_id") in TABLES_TO_DELETE
     assert ("engagement_challenges", "winner_id") in NULL_USER_COLUMNS

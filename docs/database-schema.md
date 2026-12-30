@@ -409,7 +409,7 @@ Support ticket system data.
 
 **Notes:**
 - Idle reminders and auto-close count elapsed days from `updated_at` (`idle_days_since` in `cogs/ticketbot.py`), not from `created_at`.
-- `/delete_my_data` deletes tickets where `user_id` is the requester and nulls `claimed_by` when it is the requester (the ticket row stays if someone else opened it).
+- `/delete_my_data` deletes tickets where `user_id` is the requester and nulls `claimed_by` / `archived_by` when it is the requester (the ticket row stays if someone else opened it). `archived_by` is skipped when the column is absent.
 
 ---
 
@@ -470,7 +470,9 @@ Ticket statistics snapshots.
 - `triggered_by` (BIGINT): User ID who triggered the snapshot
 - `created_at` (TIMESTAMPTZ): Snapshot timestamp
 
-**Runtime note:** Historically created/extended by idempotent startup DDL in `cogs/ticketbot.py`. Ticketbot no longer runs that DDL; Alembic is the source of truth and missing tables fail loud.
+**Runtime note:** Historically created/extended by idempotent startup DDL in `cogs/ticketbot.py`. Ticketbot no longer runs that DDL; Alembic is the source of truth and missing tables fail loud. Live writes store `triggered_by` as a Discord snowflake (`BIGINT`).
+
+**GDPR:** `/delete_my_data` nulls `triggered_by` when it is the requester; the snapshot row stays. Skipped when the table or column is absent.
 
 ---
 
@@ -486,7 +488,8 @@ FAQ entries for knowledge base.
 - `created_at` (TIMESTAMPTZ): Creation timestamp
 
 **Notes:**
-- Can be created manually or from ticket summaries via "Add to FAQ" button
+- Can be created manually or from ticket summaries via "Add to FAQ" button. That path writes `created_by` as a Discord snowflake (`BIGINT`); the column is not in Alembic `001`.
+- `/delete_my_data` nulls `created_by` when it is the requester; the FAQ text stays. Skipped when the column is absent.
 
 ---
 
@@ -501,7 +504,7 @@ FAQ search analytics.
 - `results_count` (INTEGER): Number of results returned
 - `searched_at` (TIMESTAMPTZ): Search timestamp
 
-**Notes:** Alembic `001` defines `user_id`. The live FAQ cog creates `(query, match_count, created_at)` with no Discord user column. `/delete_my_data` does not modify this table.
+**Notes:** Alembic `001` defines `user_id`. The live FAQ cog creates `(query, match_count, created_at)` with no Discord user column. `/delete_my_data` deletes rows where `user_id` is the requester when that column is present; otherwise the statement is skipped.
 
 ---
 
