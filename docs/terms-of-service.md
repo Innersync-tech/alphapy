@@ -26,7 +26,7 @@ Innersync • Alphapy offers modular features designed for community management 
 - **Reminder tools**: automated reminders based on embeds, schedules, or manual input.
 - **AI interactions**: Grok-powered commands such as `/learn_topic` and `/growthcheckin`.
 - **Ticketing and utilities**: invite tracking, moderation helpers, and export tools.
-- **GDPR support**: commands to export onboarding data (`/export_onboarding`), and `/delete_my_data` to erase personal Railway records and agent session/memory linked to your Discord user ID. Reminder guild schedules remain with message text and author ID removed; custom-command response text is kept with author ID removed. Discord and web accounts are not affected. Premium subscription records are retained for 7 years as required by Belgian tax law.
+- **GDPR support**: commands to export onboarding data, and `/delete_my_data` to delete certain bot data linked to your Discord ID (for example onboarding responses, support tickets, and growth check-ins). Some records are anonymized or retained, including premium subscription records. Discord and web accounts are not affected.
 - **Premium features**: enhanced capabilities including image reminders, live session presets, and premium AI modes (subscription required).
 
 We may update, add, or remove features without prior notice. Some functionality may rely on third-party APIs (e.g., the AI model provider, Discord) and their availability.
