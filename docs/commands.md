@@ -202,14 +202,16 @@ Create a support ticket (private channel per ticket).
 **Parameters:**
 - `description` (required): Short description of your issue
 
-**Behavior:** Creates a private channel under the configured ticket category with restricted access (requester + staff role). In the ticket channel, staff can use **Claim**, **Close**, **Wait for user**, and the other action buttons (not slash commands) to manage the ticket. Those buttons keep working after a bot restart; the bot looks up the ticket by channel. Idle-reminder DMs include **Close Ticket** / **Keep Open**; those keep working after a restart too (ticket id is read from the reminder embed).
+**Behavior:** Creates a private channel under the configured ticket category with restricted access (requester + staff role). In the ticket channel, staff can use **Claim**, **Close**, **Wait for user**, **Archive ticket** (after close; deletes the channel), **Suggest reply** (staff-only ephemeral Grok draft; no reflection context), and the other action buttons (not slash commands). Those buttons keep working after a bot restart; the bot looks up the ticket by channel (`support_tickets.channel_id`). Idle-reminder DMs include **Close Ticket** / **Keep Open**; those keep working after a restart too (ticket id is read from the reminder embed).
+
+**Idle / auto-close:** Idle days are elapsed time from `support_tickets.updated_at`. After `ticketbot.idle_days_threshold` days (default 5; Dashboard/API), the creator is DM'd and mentioned in the ticket channel; the staff role is pinged when `ticketbot.idle_ping_staff` is on (default on; `/ticketbot set_idle_ping_staff`). Tickets auto-close after `ticketbot.auto_close_days_threshold` days (default 14).
 
 ---
 
 ### `/ticket_panel_post`
 Post a persistent "Create ticket" panel (admins only).
 
-**Behavior:** Posts an embed with a "Create ticket" button that users can click to create tickets.
+**Behavior:** Posts an embed with a "Create ticket" button (`ticket_open_btn` / `TicketOpenView`) that users can click to create tickets. The panel button is registered with `bot.add_view` (`timeout=None`) and survives restarts.
 
 **Permissions:** Owner/Admin
 
@@ -218,7 +220,7 @@ Post a persistent "Create ticket" panel (admins only).
 ### `/ticket_stats`
 Show ticket statistics (admins only).
 
-**Behavior:** Shows interactive buttons to view stats for 7 days, 30 days, or all time.
+**Behavior:** Shows interactive `StatsView` buttons (`stats_7d` / `stats_30d` / all-time). Those buttons use a short timeout (~180s) and are **not** registered for post-restart persistence.
 
 **Permissions:** Owner/Admin
 
@@ -228,8 +230,9 @@ Show ticket statistics (admins only).
 Update a ticket status (admins only).
 
 **Parameters:**
-- `ticket_id` (required): ID of the ticket
+- `id` (required): ID of the ticket (Discord option name is `id`, not `ticket_id`)
 - `status` (required): New status (open, claimed, waiting_for_user, escalated, closed, archived)
+- `escalate_to` (optional): Role to record when `status` is `escalated`
 
 **Permissions:** Owner/Admin
 
@@ -385,7 +388,9 @@ Manually compute and announce weekly awards for the configured award channel.
 - `/embedwatcher set_non_embed [true|false]` — Enable parsing of plain-text messages
 - `/embedwatcher set_process_bot_messages [true|false]` — Process embeds sent by the bot itself
 
-Failed-parse log channel (`embedwatcher.failed_parse_log_channel_id`) is Dashboard-only; unset falls back to `system.log_channel_id`. Auto-reminders attach the flyer from that exact origin message at send time (not premium-gated). Manual reminder images still require Premium.
+Failed-parse log channel (`embedwatcher.failed_parse_log_channel_id`) is Dashboard-only; unset falls back to `system.log_channel_id`.
+
+**Plain-text announcements** (when `set_non_embed` is on): the watcher uses `utils/embed_parser.extract_plain_text_title_description()`. Mentions (`@everyone`, `@here`, user/role/channel mentions) are stripped first. A first line starting with 📢 is preferred as the title; otherwise the first sentence of the first non-empty line is used (trimmed to Discord's 256-character embed title limit). Remaining lines become the description. Structured 🕢 (time) and 📍 (location) lines are parsed when present. Auto-reminders attach the flyer from that exact origin message at send time (not premium-gated). Manual reminder images still require Premium.
 
 ---
 
@@ -743,7 +748,11 @@ Add a follow-up turn to your active reflection session.
 ### `/agent end`
 End your active reflection session.
 
-**Behavior:** Runs Tier 2 distill when `session_end_distill_allowed()` is true — either learning enabled + active shared-reflection consents, or `agent_writeback_enabled` with a non-empty session transcript. The same Grok call includes the current catalog (reuse the exact stored label when the mechanism matches; keep-apart on distinct friction) and `distill_catalog_system_rules`: `trigger` is the cue that sets a pattern off, `habit` is what you then do. Catalog language is sticky — locale invents a new phrase only when the mechanism is new; existing labels are not translated. A session that names both cue and reaction may emit two insights, not one lumped habit. Then runs dialogue skills (`inner_critic_dialogue`, `avoidance_processor`, `chain_breaker_micro`) for optional second Tier 2 patch, stores `session_insight_snapshot` on the session row, patches Tier 3 memory (`session_count++`), completes the session, deletes ephemeral messages, and emits a Hermit `gpt_command` event. Existing stored types are not backfilled.
+**Behavior:** Fast critical path in `end_agent_session()`: patch Tier 3 memory (`session_count++`), `complete_session()` with a quick summary from the last assistant text (or `"Session ended."`, truncated to 500 chars), delete ephemeral messages, then return. Distill, dialogue skills, `session_insight_snapshot`, a second `complete_session()`, and Memory Vault graph push run in `_finalize_session_end_background()`. Hermit `gpt_command` fires from `cogs/agents.py` after the fast return.
+
+Background distill runs when `session_end_distill_allowed()` holds — either learning enabled + active shared-reflection consents, or `agent_writeback_enabled` with a non-empty session transcript. The same Grok call includes the current catalog (reuse the exact stored label when the mechanism matches; keep-apart on distinct friction) and `distill_catalog_system_rules`: `trigger` is the cue that sets a pattern off, `habit` is what you then do. Catalog language is sticky — locale invents a new phrase only when the mechanism is new; existing labels are not translated. A session that names both cue and reaction may emit two insights, not one lumped habit.
+
+Dialogue skills still run on the background path (`inner_critic_dialogue`, `avoidance_processor`, `chain_breaker_micro`). Only `avoidance_processor` and `chain_breaker_micro` produce `skill_insight_candidates` for an optional second Tier 2 patch; `inner_critic_dialogue` does not append insights. That second patch requires `learn_from_shared_enabled(prefs)` **and** active consent IDs **and** non-empty journal context. Existing stored types are not backfilled.
 
 **Permissions:** Linked Innersync users only (ephemeral)
 
@@ -956,7 +965,7 @@ Export FAQ entries as CSV (admins only).
 ### `/delete_my_data`
 Permanently delete your personal data stored in Alphapy's Railway database.
 
-**Behavior:** Shows a confirmation flow before deleting user-scoped records (GDPR self-service). This action cannot be undone. A confirmation notice (user mention and id only) is posted only to the home guild (`MAIN_GUILD_ID`) log channel.
+**Behavior:** Shows a two-step confirmation flow before deleting user-scoped records (GDPR self-service). This action cannot be undone. Railway purge (`utils/gdpr_railway_purge.py`) blanks reminder `message` and nulls `created_by`; custom-command `response` text is kept (only `created_by` is nulled); `alphapy_discord_links` rows are removed; `premium_subs` is retained. Supabase agent memory is purged via `purge_agent_user_data()`. A confirmation notice (user mention and id only) is posted only to the home guild (`MAIN_GUILD_ID`) log channel.
 
 **Permissions:** Public (self-service)
 
@@ -1072,6 +1081,6 @@ Parse the last embed in the channel for testing.
 
 - **Public**: Available to all users
 - **Admin**: Requires administrator permissions or admin role
-- **Owner**: Bot owner only (configured in `config.py`)
+- **Owner**: Bot owner only (`OWNER_IDS` env var, parsed in `config.py`; comma-separated Discord snowflakes. Empty when unset.)
 
 Most commands respect Discord's permission system and guild-specific admin roles configured via `/config` commands.

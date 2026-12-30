@@ -27,7 +27,7 @@ alembic upgrade head   # or: alembic stamp head (existing DB)
 python bot.py
 ```
 
-**Tests:** `PYTHONPATH=. pytest tests/ -v` (matches CI; `pytest.ini` also sets `pythonpath = .`).
+**Tests:** `PYTHONPATH=. pytest tests/ -v` (matches CI; `pytest.ini` also sets `pythonpath = .`). CI also runs `--cov-fail-under=24` and a `diff-cover` gate against `origin/main`.
 
 **Config:** [docs/configuration.md](docs/configuration.md) — env vars, multi-guild setup, feature config.
 
@@ -85,7 +85,7 @@ Full list and multi-guild setup: [docs/configuration.md](docs/configuration.md).
 
 ### Ticket system
 
-- Channels under a ticket category; buttons: **Claim**, **Close** (Grok summary), **Delete** (after close).
+- Channels under a ticket category; buttons: **Claim**, **Close** (Grok summary), **Archive ticket** (after close; deletes the channel), **Suggest reply** (staff, ephemeral Grok draft).
 - FAQ suggestions from similar closed tickets; staff role and escalation config.
 - [AGENTS.md](AGENTS.md) and [docs/configuration.md](docs/configuration.md).
 

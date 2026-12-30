@@ -110,7 +110,9 @@ Alternatively, run the following commands in order:
 /embedwatcher set_process_bot_messages [true|false]
 ```
 
-Failed-parse logs use `embedwatcher.failed_parse_log_channel_id` (Dashboard Embed Watcher only — no slash command). Unset/`0` falls back to `system.log_channel_id`. Sent auto-reminders include the origin message flyer (any embed or image attachment on that message) for every guild.
+Failed-parse logs use `embedwatcher.failed_parse_log_channel_id` (Dashboard Embed Watcher only — no slash command). Unset/`0` falls back to `system.log_channel_id`.
+
+Dashboard-only `embedwatcher.gpt_fallback_enabled` (default on) enables LLM fallback parsing when structured parsing fails (`cogs/embed_watcher.py`). There is no slash command for this key. Sent auto-reminders include the origin message flyer (any embed or image attachment on that message) for every guild.
 
 ### Reminders — `/reminders`
 ```
@@ -128,6 +130,13 @@ Failed-parse logs use `embedwatcher.failed_parse_log_channel_id` (Dashboard Embe
 /ticketbot set_escalation_role [@role]
 /ticketbot set_idle_ping_staff <on|off>
 ```
+
+Guild setting keys (Dashboard/API; only `idle_ping_staff` has a slash setter):
+
+- `ticketbot.enabled` (bool, default on) — module gate
+- `ticketbot.idle_days_threshold` (int, default `5`, min `1`, max `30`) — idle reminder after this many elapsed days from `support_tickets.updated_at`
+- `ticketbot.auto_close_days_threshold` (int, default `14`, min `1`, max `90`) — auto-close after this many idle days
+- `ticketbot.idle_ping_staff` (bool, default on) — ping the support role on idle reminders; creator is always mentioned
 
 ### Grok / AI — `/gpt`
 ```
@@ -232,6 +241,8 @@ Key chosen from a dropdown (e.g. `first_onboarding_done`, `first_guild_join`).
 /automod set_severity <rule_id> <1–10>
 /automod logs [limit] [user_id] [rule_id] [action] [days]
 ```
+
+`automod.warn_message` (Dashboard/API; default `⚠️ Your message violates server rules.`) is the guild warning text used when a rule action is `warn`. There is no slash setter.
 
 ### Alphapy agents — `/config agents`
 
@@ -348,6 +359,8 @@ The following environment variables are required/optional for bot operation:
 
 ### Optional - Home guild & telemetry
 - `MAIN_GUILD_ID`: Home Innersync Discord guild. Used for `/link` and `/delete_my_data` log posts, legal-update fallback channel, and default guild filter on some API metrics. `0` or unset = no home-guild filter.
+- `OWNER_IDS`: Comma-separated Discord user snowflakes for bot owners (`requires_owner()`, `/release`, etc.). Empty list when unset — no hardcoded fallback IDs.
+- `ADMIN_ROLE_ID`: Comma-separated Discord role snowflakes treated as admin roles in `utils/guild_admin.py` / `utils/checks_interaction.py`. Empty list when unset.
 - `TELEMETRY_INGEST_INTERVAL`: Seconds between Alphapy → Supabase telemetry snapshot pushes (default: `45`).
 
 ### Optional - Local testing (separate dev bot)
@@ -385,7 +398,7 @@ When users see calm “temporarily unavailable” copy from Grok-powered command
 - `CORE_HERMIT_CONTEXT_PATH`: Optional override for the Core endpoint path (default: `/integrations/hermit/strategic-context`).
 - `HERMIT_STRATEGY_PACKET_ENABLED`: When `true`, inject structured `strategy_packet` JSON from Core into GPT system prompts (pilot; requires Core + Hermit push).
 - `HERMIT_EVENTS_ENABLED`: When `true` (default), emit lightweight events to Core `POST /integrations/hermit/events` (e.g. after `/growthcheckin`, Discord link complete).
-- `HERMIT_EVENTS_WEBHOOK_SECRET`: Optional HMAC secret for event ingest (defaults to shared webhook secret if unset).
+- `HERMIT_EVENTS_WEBHOOK_SECRET`: Optional HMAC secret for outbound Core `POST /integrations/hermit/events`. Falls back only to `HERMIT_PUSH_WEBHOOK_SECRET`. There is **no** fallback to `APP_REFLECTIONS_WEBHOOK_SECRET` / a shared inbound webhook secret. If both Hermit secrets are empty, events still send with `X-API-Key` and the HMAC header is omitted.
 - `ALPHAPY_AGENTS_ENABLED`: Enable multi-user `/agent` commands (`false` by default).
 - `ALPHAPY_AGENTS_MEMORY_BACKEND`: `supabase` (default, persistent sessions via Supabase) or `memory` (in-process, dev/tests).
 - `ALPHAPY_MEMORY_GRAPH_PUSH`: When `1`/`true`, push Tier-2 insight labels to Core Memory Vault graph on `/agent end`. Default: enabled whenever `CORE_API_URL` and `ALPHAPY_SERVICE_KEY` are set; set `0` to disable in local tests.
@@ -424,12 +437,18 @@ When users see calm “temporarily unavailable” copy from Grok-powered command
 - `IMAGE_REMINDER_RATE_LIMIT_COUNT`: Max retained timestamps per user+guild key (default: `100`; retention only — enforcement uses the hard cap of 3).
 
 ### Optional - API observability and idempotency
-- `GET /api/observability` (internal endpoint) returns rolling request success-rate and p50/p95/p99 latency for API and webhook traffic.
+- `GET /api/observability` (internal endpoint; requires `X-Api-Key`) returns a **60-second** in-process rolling window (`OBS_WINDOW_SECONDS`) of API and webhook traffic: `requests` (= in-window sample count), `sample_count`, `window_seconds`, success-rate, and latency percentiles. `p50` needs ≥5 samples (`MIN_P50_SAMPLES`); `p95`/`p99` need ≥20 (`MIN_P95_SAMPLES`). Probe paths (`/api/health`, `/api/observability`, `/api/metrics`, `/status`, `/health`) are excluded from the sample window (`_OBS_SKIP_PATHS`).
 - Write endpoints under `/api/reminders` support `Idempotency-Key` header to prevent duplicate writes during client retries (cached for 10 minutes).
 
 ### Optional - GitHub
 - `GITHUB_REPO`: Alphapy GitHub slug for `/release` (default `Innersync-tech/alphapy` when unset). Does not affect App.
 - `GITHUB_TOKEN`: Token for the GitHub Releases API. Optional for public Alphapy (avoids rate limits; `/release` still falls back to local `changelog.md`). **Required** for `/release product:App` because `Innersync-tech/innersync-dashboard` is private — use a PAT with `contents:read` (classic: `repo`). Owner-only `/release` distinguishes unset vs 401 (invalid/expired) vs 403 (wrong scope / no repo access); GitHub response bodies are not shown.
+
+### Railway deployment (IaC)
+
+Production is declared in `.railway/railway.ts` (`partial = "alphapy"`): Dockerfile builder (`dockerfilePath: /Dockerfile`), start `python3 bot.py`, healthcheck `GET /api/health`, domain `alphapy.innersync.tech` on port `8000`. Apply with Railway CaC (`railway config plan` / `railway config apply`). The paused `alphapy-dev` service is **not** declared here so apply does not redeploy it. Legacy `railway.json` was removed; this file is the operator source of truth for the production service shape.
+
+New Core/Supabase tables that Alphapy reads or writes via PostgREST must `grant select, insert, update, delete … to service_role` in the Core migration (from 2026-10-30 Supabase no longer auto-grants). See `AGENTS.md` § Supabase Data API. Railway Alembic tables (`DATABASE_URL`) are not affected.
 
 ### Docs publishing (docs.innersync.tech)
 

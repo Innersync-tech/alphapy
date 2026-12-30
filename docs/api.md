@@ -110,21 +110,28 @@ Internal observability snapshot endpoint.
 This endpoint is intended for Mind/internal monitoring and operations use. It is not a `/api/dashboard/*` configuration endpoint.
 Requires `X-Api-Key` with the configured service key.
 
-Returns rolling in-memory request metrics for API and webhook traffic:
+Returns a **60-second** in-process rolling window (`OBS_WINDOW_SECONDS`) of API and webhook traffic:
+- `requests` / `sample_count` — in-window sample count (samples older than 60s are dropped)
+- `window_seconds` — always `60`
 - success rate
 - latency percentiles (`p50`, `p95`, `p99`)
-- request counts
+- Probe paths `/api/health`, `/api/observability`, `/api/metrics`, `/status`, `/health` are excluded (`_OBS_SKIP_PATHS`)
+- `p50` is `0.0` until ≥5 samples (`MIN_P50_SAMPLES`); `p95`/`p99` until ≥20 (`MIN_P95_SAMPLES`)
 
 **Response:**
 ```json
 {
   "api": {
     "requests": 120,
+    "sample_count": 120,
+    "window_seconds": 60,
     "success_rate": 0.9917,
     "latency_ms": { "p50": 12.4, "p95": 43.9, "p99": 81.2 }
   },
   "webhooks": {
     "requests": 45,
+    "sample_count": 45,
+    "window_seconds": 60,
     "success_rate": 1.0,
     "latency_ms": { "p50": 7.1, "p95": 18.0, "p99": 28.3 }
   },
@@ -146,7 +153,7 @@ The `hermit_context` block comes from `get_hermit_context_stats()` (in-memory He
 All responses now include an `X-Request-ID` header for request correlation.
 
 **Fields:**
-- `api`: In-memory API request counters — `requests`, `success_rate`, `latency_ms` (`p50` / `p95` / `p99`)
+- `api`: In-window API counters — `requests`, `sample_count`, `window_seconds`, `success_rate`, `latency_ms` (`p50` / `p95` / `p99`)
 - `webhooks`: Same shape for webhook traffic
 - `hermit_context`: Counters from `get_hermit_context_stats()` (attempts, success/failure, cache hits/misses, prompt applied/omitted)
 
@@ -183,7 +190,7 @@ Service-key broker for Core/Hermit progress loops. Reads Railway `growth_checkin
 
 #### `POST /api/reflections/revoke`
 
-Service-key hard-delete of one Railway `app_reflections` row. Use this from Core/App after revoke-share or journal delete so the remote plaintext cannot outlive the share. Idempotent (`count: 0` if already gone). Never returns journal body.
+Service-key hard-delete of Railway `app_reflections` rows matching `reflection_id` (`count` is rows deleted and may be more than one). Use this from Core/App after revoke-share or journal delete so the remote plaintext cannot outlive the share. Idempotent (`count: 0` if already gone). Never returns journal body. This is the leftover-row proof path (`remaining`); the HMAC webhook is a second shot.
 
 - Auth: `X-API-Key` = Alphapy `API_KEY` (same as Hermit broker). `503` if the key is not configured.
 - Body: `{ "reflection_id": "<uuid>", "user_id": <discord snowflake or Innersync UUID, optional>, "purge_patterns": false }`
@@ -196,6 +203,8 @@ HMAC `POST /webhooks/revoke-reflection` remains for the existing fire-and-forget
 #### `GET /api/health/history`
 
 Get historical health check data for trend analysis.
+
+**Authentication:** None (public read of `health_check_history` — same trust model as `GET /api/health` / `GET /status`; not JWT-gated like `/api/dashboard/*`).
 
 **Query Parameters:**
 - `hours` (optional, default: 24): Number of hours to look back
@@ -231,7 +240,7 @@ Comprehensive dashboard metrics including bot status, Grok/LLM stats, reminders,
 **Authentication:** Required (Supabase JWT token)
 
 **Query Parameters:**
-- `guild_id` (optional): Filter metrics by guild ID
+- `guild_id` (optional): Filter metrics by guild ID. When omitted and `MAIN_GUILD_ID` is configured, reminders/tickets/command stats/settings use that home guild. When both are unset, those blocks are unfiltered.
 
 **Response:**
 ```json
@@ -316,6 +325,20 @@ Comprehensive dashboard metrics including bot status, Grok/LLM stats, reminders,
     "completed_24h": 3,
     "active_origin_discord": 1,
     "active_origin_app": 1
+  },
+  "settings_overrides": [
+    {"scope": "system", "key": "log_channel_id", "value": "123456789012345678"}
+  ],
+  "identity_metrics": {
+    "identity_resolve_total": 40,
+    "identity_resolve_hit_links": 32,
+    "identity_resolve_miss": 6,
+    "identity_resolve_db_error": 0,
+    "identity_profile_fallback_used": 0,
+    "identity_jwt_unlinked_403": 2,
+    "identity_link_webhook_ok": 8,
+    "identity_link_webhook_conflict": 1,
+    "identity_link_webhook_503": 0
   }
 }
 ```
@@ -347,6 +370,10 @@ The optional `cache_metrics` block now also includes cache metrics for:
 - `engagement_feature_flag_cache_*`: cache size/hit/miss counters for engagement `*_enabled` checks
 - `engagement_food_channels_cache_*`: cache size/hit/miss counters for engagement food-channel resolution
 
+`settings_overrides` lists `bot_settings` rows (`scope`, `key`, `value`) for the effective guild.
+
+`identity_metrics` (optional) are in-process Discord-link resolve counters from `utils/innersync_identity.py` (`identity_resolve_*`, `identity_link_webhook_*`).
+
 #### `GET /api/metrics`
 
 Alias for `/api/dashboard/metrics` - provided for compatibility with Mind monitoring system.
@@ -365,7 +392,7 @@ Command usage analytics endpoint.
 **Authentication:** None today (legacy public analytics). Prefer JWT-gated `/api/dashboard/metrics` for Mind; do not expose aggregate command names via this route if the deployment is internet-facing without a network boundary.
 
 **Query Parameters:**
-- `guild_id` (optional): Filter by guild ID
+- `guild_id` (optional): Filter by guild ID. When omitted and `MAIN_GUILD_ID` is configured, defaults to that home guild.
 - `days` (optional, default: 7): Number of days to look back
 - `limit` (optional, default: 10): Maximum number of commands to return
 
@@ -454,6 +481,7 @@ Get all settings for a specific guild, organized by category.
     "announcements_channel_id": "444555666777888999",
     "reminder_offset_minutes": 60,
     "gpt_fallback_enabled": true,
+    "failed_parse_log_channel_id": "0",
     "non_embed_enabled": false,
     "process_bot_messages": false
   },
@@ -475,6 +503,7 @@ Get all settings for a specific guild, organized by category.
     "enabled": false,
     "log_channel_id": "123456789012345678",
     "log_actions": true,
+    "warn_message": "⚠️ Your message violates server rules.",
     "log_to_database": true
   },
   "onboarding": {
@@ -518,6 +547,8 @@ Get all settings for a specific guild, organized by category.
 ```
 
 Note: `fyi` appears on GET (read from `bot_settings`) but is **not** a valid POST category — FYI toggles are written via internal `set_raw` / other admin paths.
+
+The live `ticketbot` object also includes the module gate `enabled` (same pattern as `growth` / `onboarding`). `embedwatcher` includes Dashboard-only `gpt_fallback_enabled` and `failed_parse_log_channel_id`. `automod` includes `warn_message`.
 
 #### `POST /api/dashboard/settings/{guild_id}`
 
@@ -1185,13 +1216,14 @@ Hard-deletes a previously stored Railway `app_reflections` row when the user rev
 ```json
 {
   "user_id": 123456789,
-  "reflection_id": "uuid-from-app"
+  "reflection_id": "uuid-from-app",
+  "purge_patterns": false
 }
 ```
 
-`user_id` is optional (Discord snowflake or Innersync UUID). A missing or unlinkable identity still deletes by `reflection_id`. Optional `purge_patterns` (default `false`) has the same meaning as on `POST /api/reflections/revoke`.
+`user_id` is optional (Discord snowflake or Innersync UUID). A missing or unlinkable identity still deletes by `reflection_id`. Optional `purge_patterns` (default `false`) has the same meaning as on `POST /api/reflections/revoke`. `count` is rows deleted for that `reflection_id` (may be more than one).
 
-**Response:** `200` with `{"status": "deleted", "count": 1}` (or `count: 0` if no row matched).
+**Response:** `200` with `{"status": "deleted", "count": 1}` (or `count: 0` if no row matched). Leftover-row detection (`remaining` / HTTP 500) is **service-API only** (`POST /api/reflections/revoke`); this HMAC webhook does not read back `remaining`.
 
 > **Note:** Legacy `POST /webhooks/reflections` (`reflection.created` events) was removed. App reflection sync uses `POST /webhooks/app-reflections` via Core-API.
 
@@ -1215,7 +1247,14 @@ Triggered by a GitHub Action when `docs/terms-of-service.md` or `docs/privacy-po
 - `documents` (required): array of keys — `"tos"` (Terms of Service) and/or `"pp"` (Privacy Policy)
 - `tos_version` / `pp_version`: effective date string extracted from the document header (format `YYYY-MM-DD`)
 
-**Response:** `200` with `{"status": "acknowledged", "sent": "tos, pp"}`. Returns `{"status": "skipped", "reason": "..."}` if `MAIN_GUILD_ID` is not set or no target channel is configured.
+Embeds are posted on the Discord bot event loop (`asyncio.run_coroutine_threadsafe`), same pattern as the founder webhook. The GitHub Action treats non-2xx as failure.
+
+**Responses:**
+- `200` with `{"status": "acknowledged", "sent": "tos, pp"}` (or `"none"`)
+- `200` with `{"status": "skipped", "reason": "..."}` if `MAIN_GUILD_ID` is not set, no target channel is configured, or the channel is not found
+- `503` bot not ready
+- `504` post timeout (15s)
+- `500` post failure
 
 ---
 
@@ -1287,7 +1326,12 @@ Sends a founder welcome DM to a Discord user. Triggered by Core-API when a found
 }
 ```
 
-**Response:** `200` with `{"status": "ok"}` or `{"status": "dm_failed"}` if the user has DMs disabled.
+**Responses:**
+- `200` with `{"status": "acknowledged", "user_id": "<snowflake>"}` when the DM is sent
+- `502` DM not sent (user may have DMs disabled, or the bot could not fetch the user)
+- `503` bot not available
+- `504` DM timeout (10s)
+- `500` unexpected send error
 
 ## Error Responses
 
@@ -1296,7 +1340,9 @@ All endpoints may return standard HTTP error codes:
 - `400 Bad Request`: Invalid request parameters
 - `401 Unauthorized`: Missing or invalid authentication
 - `404 Not Found`: Resource not found
-- `503 Service Unavailable`: Dependency unavailable (e.g. Hermit broker when DB/API key/migration 025 columns are missing)
+- `502 Bad Gateway`: Upstream Discord send failed (founder webhook DM)
+- `503 Service Unavailable`: Dependency unavailable (e.g. Hermit broker when DB/API key/migration 025 columns are missing; bot not ready for founder/legal-update)
+- `504 Gateway Timeout`: Discord dispatch timeout (founder DM or legal-update embed post)
 - `500 Internal Server Error`: Server error
 
 Error response format:
@@ -1311,6 +1357,7 @@ Error response format:
 In-memory IP-based sliding window limits:
 
 - Health/metrics/status endpoints: **60 req/min**
+- HMAC `/webhooks/*` and `POST /api/reflections/revoke`: **60 req/min** (exempt from the generic write cap so Core revoke POSTs are not dropped with 429)
 - Read requests (`GET`): **30 req/min**
 - Write requests (`POST`, `PUT`, `DELETE`): **10 req/min**
 
