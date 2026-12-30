@@ -232,3 +232,30 @@ async def test_identity_stats_increment_on_miss() -> None:
     assert after["identity_resolve_miss"] >= before + 1
     assert after["identity_resolve_total"] >= 1
     assert "identity:hit=" in ii.format_identity_telemetry_notes(after)
+
+
+@pytest.mark.asyncio
+async def test_get_innersync_id_raise_on_db_error() -> None:
+    conn = AsyncMock()
+    conn.fetchrow = AsyncMock(side_effect=RuntimeError("pool exploded"))
+    pool = _pool_with_conn(conn)
+    ii.invalidate_identity_cache()
+    with pytest.raises(RuntimeError, match="pool exploded"):
+        await ii.get_innersync_id_for_discord(pool, 888011, raise_on_db_error=bool(1))
+
+
+@pytest.mark.asyncio
+async def test_get_innersync_id_swallows_db_error_by_default() -> None:
+    conn = AsyncMock()
+    conn.fetchrow = AsyncMock(side_effect=RuntimeError("pool exploded"))
+    pool = _pool_with_conn(conn)
+    ii.invalidate_identity_cache()
+    out = await ii.get_innersync_id_for_discord(pool, 888002)
+    assert out is None
+
+
+@pytest.mark.asyncio
+async def test_get_innersync_id_raise_when_pool_missing() -> None:
+    ii.invalidate_identity_cache()
+    with pytest.raises(RuntimeError, match="database pool"):
+        await ii.get_innersync_id_for_discord(None, 888003, raise_on_db_error=bool(1))

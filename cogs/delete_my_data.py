@@ -15,7 +15,7 @@ from utils.database_helpers import DatabaseManager
 from utils.db_helpers import is_pool_healthy
 from utils.gdpr_railway_purge import purge_railway_user_data
 from utils.guild_logs import format_user_log_line, send_home_guild_log
-from utils.innersync_identity import get_innersync_id_for_discord
+from utils.innersync_identity import get_innersync_id_for_discord, invalidate_identity_cache
 from utils.logger import logger
 
 DELETE_MY_DATA_COMMAND_DESCRIPTION = (
@@ -73,14 +73,17 @@ class ConfirmDeleteView(discord.ui.View):
             return False
         return True
 
-    @discord.ui.button(label="Yes, delete everything", style=discord.ButtonStyle.danger, emoji="🗑️")
+    @discord.ui.button(label="Yes, delete my data", style=discord.ButtonStyle.danger, emoji="🗑️")
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.defer(ephemeral=True)
         self.stop()
 
         if not is_pool_healthy(self.cog.db):
             await interaction.edit_original_response(
-                content="❌ Database not available. Please try again later or contact support@innersync.tech.",
+                content=(
+                    "❌ Database not available. Please run `/delete_my_data` again "
+                    "or contact support@innersync.tech."
+                ),
                 view=None,
             )
             return
@@ -90,14 +93,20 @@ class ConfirmDeleteView(discord.ui.View):
         except (pg_exceptions.ConnectionDoesNotExistError, pg_exceptions.InterfaceError, ConnectionResetError) as conn_err:
             logger.warning("delete_my_data: DB connection error for user %s: %s", interaction.user.id, conn_err)
             await interaction.edit_original_response(
-                content="❌ Database connection error. Please try again later or contact support@innersync.tech.",
+                content=(
+                    "❌ Database connection error. Please run `/delete_my_data` again "
+                    "or contact support@innersync.tech."
+                ),
                 view=None,
             )
             return
         except Exception as exc:
             logger.error("delete_my_data: Unexpected error for user %s: %s", interaction.user.id, exc, exc_info=True)
             await interaction.edit_original_response(
-                content="❌ An error occurred. Please contact support@innersync.tech.",
+                content=(
+                    "❌ An error occurred. Please run `/delete_my_data` again "
+                    "or contact support@innersync.tech."
+                ),
                 view=None,
             )
             return
@@ -139,11 +148,14 @@ async def _purge_user_data(pool: asyncpg.Pool, user_id: int) -> None:
     ``premium_subs`` is not modified — Belgian tax law requires 7-year retention.
     See privacy-policy.md §6.
     """
-    innersync_id = await get_innersync_id_for_discord(pool, user_id)
+    innersync_id = await get_innersync_id_for_discord(
+        pool, user_id, raise_on_db_error=bool(1)
+    )
     from agents.memory import purge_agent_user_data
 
     await purge_agent_user_data(innersync_id, discord_user_id=user_id)
     await purge_railway_user_data(pool, user_id, log_prefix="delete_my_data")
+    invalidate_identity_cache(innersync_user_id=innersync_id, discord_user_id=user_id)
 
 
 class DeleteMyDataCog(commands.Cog):

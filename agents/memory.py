@@ -106,14 +106,20 @@ async def purge_agent_user_data(
     if not innersync_user_id and discord_user_id is None:
         raise ValueError("purge_agent_user_data requires innersync_user_id and/or discord_user_id")
 
-    if not _use_supabase():
+    backend = str(getattr(config, "ALPHAPY_AGENTS_MEMORY_BACKEND", "supabase") or "supabase").strip().lower()
+    if backend == "memory":
         _purge_agent_user_data_local(innersync_user_id, discord_user_id=discord_user_id)
         return
+    if not _use_supabase():
+        raise SupabaseConfigurationError(
+            "Agent memory backend is supabase but SUPABASE_URL / "
+            "SUPABASE_SERVICE_ROLE_KEY are not configured."
+        )
 
     user_ids = await _collect_innersync_user_ids_for_purge(innersync_user_id, discord_user_id)
-    await _delete_agent_sessions(innersync_user_id, discord_user_id=discord_user_id)
     for uid in user_ids:
         await clear_all_user_memory(uid)
+    await _delete_agent_sessions(innersync_user_id, discord_user_id=discord_user_id)
 
     logger.info(
         "GDPR agent purge complete: innersync_user_id=%s discord_user_id=%s",
@@ -129,6 +135,7 @@ def _purge_agent_user_data_local(
 ) -> None:
     discord_text = str(discord_user_id) if discord_user_id is not None else None
     target_innersync = {innersync_user_id.lower()} if innersync_user_id else set()
+    matched_session_ids: list[str] = []
 
     for session_id, row in list(_local_sessions.items()):
         row_innersync = str(row.get("innersync_user_id", "")).lower()
@@ -137,9 +144,9 @@ def _purge_agent_user_data_local(
             (innersync_user_id and row_innersync == innersync_user_id.lower())
             or (discord_text and row_discord == discord_text)
         ):
-            target_innersync.add(row_innersync)
-            _local_sessions.pop(session_id, None)
-            _local_session_messages.pop(session_id, None)
+            if row_innersync:
+                target_innersync.add(row_innersync)
+            matched_session_ids.append(session_id)
 
     for uid in target_innersync:
         prefix = f"{uid}:"
@@ -147,6 +154,10 @@ def _purge_agent_user_data_local(
             if key.startswith(prefix):
                 _local_memory.pop(key, None)
                 _local_memory_updated_at.pop(key, None)
+
+    for session_id in matched_session_ids:
+        _local_sessions.pop(session_id, None)
+        _local_session_messages.pop(session_id, None)
 
 
 async def _collect_innersync_user_ids_for_purge(
@@ -180,20 +191,22 @@ async def _delete_agent_sessions(
     discord_user_id: int | None,
 ) -> None:
     url = f"{config.SUPABASE_URL.rstrip('/')}/rest/v1/{_SESSIONS_TABLE}"
+    filters: list[dict[str, str]] = []
     if innersync_user_id:
-        params = {"innersync_user_id": f"eq.{innersync_user_id}"}
-    elif discord_user_id is not None:
-        params = {"discord_user_id": f"eq.{discord_user_id}"}
-    else:
+        filters.append({"innersync_user_id": f"eq.{innersync_user_id}"})
+    if discord_user_id is not None:
+        filters.append({"discord_user_id": f"eq.{discord_user_id}"})
+    if not filters:
         return
 
     async with httpx.AsyncClient(timeout=10) as client:
-        response = await client.delete(
-            url,
-            headers=_headers(prefer=["return=minimal"]),
-            params=params,
-        )
-        response.raise_for_status()
+        for params in filters:
+            response = await client.delete(
+                url,
+                headers=_headers(prefer=["return=minimal"]),
+                params=params,
+            )
+            response.raise_for_status()
 
 
 async def clear_derived_memory(innersync_user_id: str, agent_name: str) -> dict[str, Any]:
