@@ -195,9 +195,18 @@ If a migration fails partway through:
 
 ## Current Schema
 
-**Current migration head:** `027_agent_nudge_state`
+**Current Alembic head:** `028_user_ai_preferences`
 
-Privacy cleanup that is **not** an Alembic revision (do not `upgrade` it): `docs/migrations/028_cleanup_orphaned_app_reflections.sql` plus `scripts/cleanup_orphaned_app_reflections.py`. Run the read-only counts first; do not `--apply` until the owner reviews them.
+Privacy cleanup that is **not** an Alembic revision (do not `upgrade` it): `docs/migrations/028_cleanup_orphaned_app_reflections.sql` plus `scripts/cleanup_orphaned_app_reflections.py`. That SQL file is not the Alembic `028_user_ai_preferences` revision. Run the read-only counts first; do not `--apply` until the owner reviews them.
+
+Railway deploys `main` with `python3 bot.py` and **do not run migrations**. After merging `028_user_ai_preferences`, apply it manually:
+
+```bash
+alembic current
+alembic upgrade head
+```
+
+Until that CLI step runs, `/ai_preferences` tells the user it is temporarily unavailable, and AI review keeps the previous default (both features enabled).
 
 Tables added across all migrations:
 
@@ -230,6 +239,7 @@ Tables added across all migrations:
 | `025_growth_checkins_content` | Adds `goal` / `obstacle` / `feeling` / `grok_response` on `growth_checkins` for plaintext `/growthhistory` (must not use encrypted Supabase vault `reflections`). |
 | `026_reminders_completed_flag` | Adds `reminders.completed` for Dashboard mark-done; backfills `event_time` from legacy `scheduled_time` when present. |
 | `027_agent_nudge_state` | Adds Railway `agent_nudge_state` ledger for opt-in Discord check-in DMs (`innersync_user_id`, `discord_user_id`, `last_sent_at`). |
+| `028_user_ai_preferences` | Adds Railway `user_ai_preferences` (`user_id`, `verification_ai_enabled`, `automod_ai_enabled`) for `/ai_preferences`. Not applied by `python3 bot.py`. |
 
 ## References
 

@@ -35,6 +35,7 @@ COG_CATEGORY_MAP: dict[str, str] = {
     "VerificationCog": "✅ Verification",
     "CustomCommandsCog": "⚙️ Custom Commands",
     "DeleteMyDataCog": "🔒 Privacy",
+    "AiPreferencesCog": "🔒 Privacy",
     "AutoModeration": "🛡️ AutoMod",
     "Onboarding": "📋 Onboarding",
     "InnersyncIdentityCog": "🔗 Innersync",

@@ -139,6 +139,7 @@ class StartupManager:
             "cogs.faq",
             "cogs.exports",
             "cogs.delete_my_data",
+            "cogs.ai_preferences",
             "cogs.innersync_identity",
             "cogs.verification",
             "cogs.automod",
@@ -261,10 +262,12 @@ class StartupManager:
         
         # Add persistent views (survive process restart for button custom_ids)
         from agents.fatigue_ui import FatigueQuickCheckView
+        from cogs.ai_preferences import AiPreferencesView
         from cogs.gdpr import GDPRView
 
         self.bot.add_view(GDPRView(self.bot))
         self.bot.add_view(FatigueQuickCheckView())
+        self.bot.add_view(AiPreferencesView())
 
         logger.info(f"  ✅ {self.bot.user} is ready! Intents actief: {self.bot.intents}")
         

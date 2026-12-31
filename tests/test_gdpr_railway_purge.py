@@ -177,6 +177,19 @@ async def test_purge_railway_deletes_invite_engagement_and_verification_rows() -
             "DELETE FROM" in s and table in s for s in sqls
         ), f"expected DELETE FROM {table}"
     assert "premium_subs" not in joined
+    assert any(
+        "DELETE FROM user_ai_preferences" in s
+        and "verification_ai_enabled" in s
+        and "automod_ai_enabled" in s
+        for s in sqls
+    )
+    assert all(
+        not (
+            "DELETE FROM user_ai_preferences" in s
+            and "verification_ai_enabled" not in s
+        )
+        for s in sqls
+    )
     assert any("DELETE FROM" in s and "faq_search_logs" in s for s in sqls)
     assert "engagement_og_setup" not in joined
     assert "engagement_weekly_awards" not in joined
@@ -211,6 +224,7 @@ async def test_purge_railway_skips_runtime_tables_when_missing() -> None:
     assert all("ticket_metrics" not in s for s in sqls)
     assert all("archived_by" not in s for s in sqls)
     assert all("faq_entries" not in s for s in sqls)
+    assert all("user_ai_preferences" not in s for s in sqls)
     assert any("DELETE FROM onboarding" in s for s in sqls)
     conn.fetch.assert_awaited_once()
 
@@ -402,6 +416,9 @@ def test_confirmation_copy_matches_purge_coverage() -> None:
     assert "engagement" in DELETE_MY_DATA_CONFIRMATION.lower()
     assert "verification" in DELETE_MY_DATA_CONFIRMATION.lower()
     assert "premium" in DELETE_MY_DATA_CONFIRMATION.lower()
+    assert "/ai_preferences" in DELETE_MY_DATA_CONFIRMATION
+    assert "opt-out" in DELETE_MY_DATA_CONFIRMATION.lower()
+    assert "opt-out" in DELETE_MY_DATA_SUCCESS.lower()
     assert "all your personal data" not in DELETE_MY_DATA_SUCCESS.lower()
     assert "faq search history" not in DELETE_MY_DATA_SUCCESS.lower()
     assert len(DELETE_MY_DATA_COMMAND_DESCRIPTION) <= 100
@@ -426,6 +443,9 @@ def test_user_linked_schema_columns_are_classified_for_purge() -> None:
     assert not missing, f"user-linked columns not classified for purge: {sorted(missing)}"
     assert not extra, f"classified columns not present in schema DDL: {sorted(extra)}"
     assert ("premium_subs", "user_id") in RETAINED_USER_LINKS
+    assert ("user_ai_preferences", "user_id") in RETAINED_USER_LINKS
+    assert ("user_ai_preferences", "user_id") in SCHEMA_OPTIONAL_LINKS
+    assert ("user_ai_preferences", "user_id") not in TABLES_TO_DELETE
     assert ("faq_search_logs", "user_id") in TABLES_TO_DELETE
     assert ("support_tickets", "archived_by") in NULL_USER_COLUMNS
     assert ("ticket_metrics", "triggered_by") in NULL_USER_COLUMNS

@@ -398,6 +398,17 @@ class RuleProcessor:
         
     async def _evaluate_ai_rule(self, rule: dict, message: discord.Message, user_context: dict[str, Any]) -> RuleResult:
         """Evaluate AI-powered rules using Grok (premium feature)."""
+        from utils.ai_preferences import FEATURE_AUTOMOD_AI, load_ai_preferences
+
+        pool = get_bot_db_pool(self.bot) if self.bot else None
+        pref = await load_ai_preferences(pool, int(message.author.id))
+        if not pref.allows(FEATURE_AUTOMOD_AI):
+            log.info(
+                "AI moderation skipped for user %s (opt-out or preference lookup fail-safe)",
+                message.author.id,
+            )
+            return RuleResult(False, 0.0, "AI analysis skipped", {})
+
         try:
             from gpt.helpers import ask_gpt
             

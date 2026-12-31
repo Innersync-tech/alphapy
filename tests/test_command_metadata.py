@@ -21,6 +21,9 @@ class TestGetCategory:
     def test_cog_fallback(self):
         assert get_category_for_command("ReminderCog", "add_reminder") == "⏰ Reminders"
 
+    def test_ai_preferences_privacy_category(self):
+        assert get_category_for_command("AiPreferencesCog", "ai_preferences") == "🔒 Privacy"
+
     def test_unknown_cog(self):
         assert get_category_for_cog("UnknownCog") == "📦 UnknownCog"
 
