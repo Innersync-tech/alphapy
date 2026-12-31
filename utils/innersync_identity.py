@@ -228,6 +228,7 @@ async def get_innersync_id_for_discord(
     discord_user_id: int,
     *,
     allow_profile_fallback: bool = False,
+    raise_on_db_error: bool = False,
 ) -> str | None:
     """
     Return Innersync (Supabase) user id string for a Discord snowflake.
@@ -237,6 +238,10 @@ async def get_innersync_id_for_discord(
     ``allow_profile_fallback=True`` only for documented one-off UX (e.g. ``/unlink``
     legacy hint). Run ``scripts/backfill_discord_links_from_profiles.py`` before
     relying on links-only resolution in production.
+
+    ``raise_on_db_error`` is for ``/delete_my_data`` only: a database failure
+    raises instead of returning None (which would look like an unlinked user).
+    Other callers keep the default.
     """
     _inc("resolve_total")
     cached = _cache_get_by_discord(discord_user_id)
@@ -245,6 +250,8 @@ async def get_innersync_id_for_discord(
         return cached
 
     if pool is None:
+        if raise_on_db_error:
+            raise RuntimeError("database pool is required to resolve Innersync id")
         if allow_profile_fallback:
             out = await _fallback_innersync_from_supabase_profiles(discord_user_id)
             if out is None:
@@ -267,6 +274,8 @@ async def get_innersync_id_for_discord(
     except Exception as e:
         logger.warning("alphapy_discord_links lookup by discord id failed: %s", e)
         _inc("db_error")
+        if raise_on_db_error:
+            raise
         if allow_profile_fallback:
             out = await _fallback_innersync_from_supabase_profiles(discord_user_id)
             if out is None:

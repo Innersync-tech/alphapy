@@ -144,13 +144,14 @@ This applies even when the user speaks Dutch in chat or in instructions. Keep al
 - **Flow**: Admin runs `/gdpr post` → embed posted and pinned in configured channel → members click "I Agree" → acceptance stored in `gdpr_acceptance` (scoped by `guild_id`)
 - **Logging**: Accept button posts to that guild's `system.log_channel_id`. Confirmed `/delete_my_data` posts only to the home guild (`MAIN_GUILD_ID`) log channel (user mention + id; no payload of deleted data)
 - **Dashboard**: `GET /api/dashboard/{guild_id}/gdpr` returns `{ acceptance_count }` (Railway DB)
-- **Self-service erasure**: `/delete_my_data` in `cogs/delete_my_data.py` — two-step confirmation; Railway PII purge is `utils/gdpr_railway_purge.purge_railway_user_data()` (including `alphapy_discord_links` and reminder `message` bodies) + Supabase agent memory via `purge_agent_user_data()`. Live erasure trigger is `/delete_my_data` only (no inbound `USER_DELETED` webhook).
+- **Self-service erasure**: `/delete_my_data` in `cogs/delete_my_data.py` — two-step confirmation; Railway purge is `utils/gdpr_railway_purge.purge_railway_user_data()` (user-keyed rows including invites, engagement, verification tickets, and FAQ search logs when `user_id` is present; reminder `message` bodies; `alphapy_discord_links`; optional null of `archived_by` / `ticket_metrics.triggered_by` / `faq_entries.created_by`) + Supabase agent memory via `purge_agent_user_data()`. Innersync id is resolved before the Railway link row is deleted (lookup errors fail closed); a lookup or agent-memory error is returned to the user. Agent memory is cleared before sessions. Added Railway statements skip when the table or column is absent. Live erasure trigger is `/delete_my_data` only (no inbound `USER_DELETED` webhook).
 
 ---
 
 ## 🧮 Agent: InviteTracker
 - **Purpose**: Tracks Discord invites per user
 - **Commands**: `/inviteleaderboard`, `/setinvites`, `/resetinvites`
+- **GDPR**: `invite_tracker` rows for the requester are deleted by `/delete_my_data`
 
 ---
 
@@ -167,6 +168,7 @@ This applies even when the user speaks Dutch in chat or in instructions. Keep al
 - **Key**: Conservative vision model, no screenshots stored; log summaries contain no payment details (user, outcome, resolver, timestamp only)
 - **Premium**: Only guilds with an active Alphapy premium subscription can use verification (`guild_has_premium`). The member clicking Start verification does not need Alphapy premium—they are proving payment to the guild to get the verified role.
 - **Enable gate**: `verification.enabled` (default true). When false, member verification start refuses with `MODULE_DISABLED_MSG`; admin `/verification` config commands stay available.
+- **GDPR**: `/delete_my_data` deletes `verification_tickets` for the requester and nulls `resolved_by_user_id` when it is the requester.
 
 ---
 
@@ -289,6 +291,7 @@ This applies even when the user speaks Dutch in chat or in instructions. Keep al
 - **Triggers**: `on_message` (challenge counts + weekly indexing + streaks), `on_raw_reaction_add` (weekly reactions + OG claims), `on_ready` (challenge rehydration + OG message ID cache)
 - **Caching**: Feature toggles (`*_enabled`) and weekly food channels are cached with short TTLs in-process, with invalidation on `engagement.*` setting updates via global settings listener
 - **Enable gate**: `engagement.enabled` master flag (default true) AND per-feature flags (`challenges_enabled`, etc.). Master false silences all engagement features; shared `MODULE_DISABLED_MSG` where applicable.
+- **GDPR**: `/delete_my_data` deletes the requester's engagement rows (badges, OG claims, participation, weekly messages/results, streaks) and nulls `engagement_challenges.winner_id` when it is the requester.
 ---
 
 ## 💬 Agent: Custom Commands
