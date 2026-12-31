@@ -11,6 +11,7 @@ from discord.ext import commands
 
 from gpt.errors import GrokUnavailableError, grok_user_message
 from gpt.helpers import ask_gpt_vision
+from utils.ai_preferences import FEATURE_VERIFICATION_AI, load_ai_preferences
 from utils.cog_base import AlphaCog
 from utils.database_helpers import DatabaseManager
 from utils.db_helpers import acquire_safe, is_pool_healthy
@@ -21,6 +22,22 @@ from utils.sanitizer import safe_embed_text, safe_prompt
 from utils.settings_helpers import MODULE_DISABLED_MSG, is_module_enabled_async
 from utils.timezone import BRUSSELS_TZ
 from utils.user_messages import ERR_GUILD_ONLY
+
+VERIFICATION_AI_OPT_OUT_MEMBER = (
+    "You have opted out of AI screenshot review. "
+    "Your screenshot will be reviewed manually by staff."
+)
+VERIFICATION_AI_OPT_OUT_STAFF = (
+    "Manual review is needed because this member opted out of "
+    "AI review of payment-verification screenshots."
+)
+VERIFICATION_AI_LOOKUP_FAIL_MEMBER = (
+    "Your screenshot will be reviewed manually by staff."
+)
+VERIFICATION_AI_LOOKUP_FAIL_STAFF = (
+    "Manual review is needed because AI preference lookup failed. "
+    "The screenshot was not sent to the AI provider."
+)
 
 
 class VerificationCog(AlphaCog):
@@ -571,6 +588,45 @@ class VerificationCog(AlphaCog):
             except Exception as e:
                 logger.debug(f"VerificationCog: could not send close button: {e}")
 
+    async def _post_manual_review(
+        self,
+        *,
+        channel: discord.TextChannel,
+        member: discord.abc.User,
+        guild_id: int,
+        member_description: str,
+        staff_notice: str,
+        reason: str | None = None,
+    ) -> None:
+        """Post the staff manual-review embed, ping, and persistent Approve/Reject view."""
+        description = member_description
+        if reason:
+            description = (
+                f"{member_description}\n\nReason: {safe_embed_text(reason, 512)}"
+            )
+        warn_embed = EmbedBuilder.warning(
+            title="👀 Manual review required",
+            description=description,
+        )
+        reviewer_role_id = self._get_reviewer_role_id(guild_id)
+        reviewer_mention = f"<@&{reviewer_role_id}>" if reviewer_role_id else None
+        await channel.send(
+            content=reviewer_mention,
+            embed=warn_embed,
+            view=ManualReviewView(self, timeout=None),
+        )
+        await self.send_log_embed(
+            title="⚠️ Verification needs manual review",
+            description=(
+                f"User: {member.mention} ({member.id})\n"
+                f"Channel: {channel.mention}\n"
+                f"Started: {datetime.now(BRUSSELS_TZ).strftime('%Y-%m-%d %H:%M UTC')}\n"
+                f"{staff_notice}"
+            ),
+            level="warning",
+            guild_id=guild_id,
+        )
+
     # ----- Listener -----
 
     @commands.Cog.listener()
@@ -604,6 +660,37 @@ class VerificationCog(AlphaCog):
                 attachment = att
                 break
         if not attachment:
+            return
+
+        guild = message.guild
+        guild_id = guild.id
+        channel = cast(discord.TextChannel, message.channel)
+
+        # Opt-out / fail-safe must run before any prompt or provider call.
+        pref = await load_ai_preferences(self.db, int(message.author.id))
+        if not pref.allows(FEATURE_VERIFICATION_AI):
+            if pref.lookup_error:
+                member_description = VERIFICATION_AI_LOOKUP_FAIL_MEMBER
+                ai_reason = "AI review skipped: preference lookup failed."
+                staff_notice = VERIFICATION_AI_LOOKUP_FAIL_STAFF
+            else:
+                member_description = VERIFICATION_AI_OPT_OUT_MEMBER
+                ai_reason = "Member opted out of AI screenshot review."
+                staff_notice = VERIFICATION_AI_OPT_OUT_STAFF
+            await self._update_verification_ticket(
+                channel_id=int(channel.id),
+                status="manual_review",
+                ai_can_verify=False,
+                ai_needs_manual_review=bool(1),
+                ai_reason=ai_reason,
+            )
+            await self._post_manual_review(
+                channel=channel,
+                member=message.author,
+                guild_id=guild_id,
+                member_description=member_description,
+                staff_notice=staff_notice,
+            )
             return
 
         # Defer basic acknowledgement in-channel
@@ -854,32 +941,16 @@ class VerificationCog(AlphaCog):
                 reason=reason,
             )
         else:
-            warn_embed = EmbedBuilder.warning(
-                title="👀 Manual review required",
-                description=(
-                    "The AI could not confidently verify this screenshot.\n"
-                    "A member of the team will review your submission manually.\n\n"
-                    f"Reason: {safe_embed_text(reason, 512)}"
-                ),
-            )
-            reviewer_role_id = self._get_reviewer_role_id(guild_id)
-            reviewer_mention = f"<@&{reviewer_role_id}>" if reviewer_role_id else None
-            await channel.send(
-                content=reviewer_mention,
-                embed=warn_embed,
-                view=ManualReviewView(self, timeout=None),
-            )
-
-            await self.send_log_embed(
-                title="⚠️ Verification needs manual review",
-                description=(
-                    f"User: {message.author.mention} ({message.author.id})\n"
-                    f"Channel: {channel.mention}\n"
-                    f"Started: {datetime.now(BRUSSELS_TZ).strftime('%Y-%m-%d %H:%M UTC')}\n"
-                    f"AI reason: {safe_embed_text(reason, 300)}"
-                ),
-                level="warning",
+            await self._post_manual_review(
+                channel=channel,
+                member=message.author,
                 guild_id=guild_id,
+                member_description=(
+                    "The AI could not confidently verify this screenshot.\n"
+                    "A member of the team will review your submission manually."
+                ),
+                staff_notice=f"AI reason: {safe_embed_text(reason, 300)}",
+                reason=reason,
             )
 
 

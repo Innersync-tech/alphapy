@@ -658,6 +658,22 @@ Reload the FAQ index (admin only). Use after bulk changes or imports.
 
 ## AI Features
 
+### `/ai_preferences`
+Toggle AI review of payment-verification screenshots and of the auto-moderation AI analysis step.
+
+**Behavior:** Shows an ephemeral message with the current state and two buttons. Each feature can be turned on or off independently. The setting is global for your Discord user ID (not per server), takes effect immediately, and can be reversed. Default for both is **On** (current behavior).
+
+- **Verification AI Off:** the screenshot is not sent to Grok. The ticket is routed to staff manual review (same Approve/Reject path and reviewer-role ping). You are told the screenshot will be reviewed manually; staff are told manual review is needed because you opted out of AI review.
+- **Auto-moderation AI Off:** only the AI analysis step is skipped for your messages. Keyword, regex, spam, link, and other rule-based auto-moderation still run.
+
+If the preference table has not been migrated yet, the command replies that it is temporarily unavailable instead of erroring.
+
+**Permissions:** Public (self-service)
+
+---
+
+
+
 **Grok outage UX:** When Grok is unavailable (credits, bad/missing key, 5xx, network), user-facing flows (`/growthcheckin`, `/agent`, tickets, verification, `/learn_topic`) show calm offline copy (`ERR_GROK_OFFLINE`) instead of raw provider errors. Rate limits use distinct copy (`ERR_GROK_RATE_LIMITED`). Operators should check `/gptstatus` for `last_failure_kind` / detail after users report “temporarily unavailable”.
 
 ### `/growthcheckin`
@@ -965,7 +981,7 @@ Export FAQ entries as CSV (admins only).
 ### `/delete_my_data`
 Permanently delete your personal data stored in Alphapy's Railway database.
 
-**Behavior:** Shows a two-step confirmation flow before deleting user-scoped records. This action cannot be undone. Railway purge (`utils/gdpr_railway_purge.py`) deletes rows keyed to the requester (including invite counts, engagement records, verification tickets they submitted, and FAQ search logs when stored per Discord user), blanks reminder `message` and nulls `created_by`, and nulls the requester's id on shared guild rows (custom commands, settings, automod rules, challenge winners, tickets they claimed, resolved, or archived, ticket metric snapshots, FAQ entries they created). Added statements skip when the table or column is absent. `premium_subs` is retained. The Innersync id is resolved before `alphapy_discord_links` is deleted (lookup errors are returned, not treated as unlinked); Supabase agent memory is purged via `purge_agent_user_data()` (memory first, then sessions; Discord-id sessions included) and errors are returned to the user with a retry prompt. A confirmation notice (user mention and id only) is posted only to the home guild (`MAIN_GUILD_ID`) log channel.
+**Behavior:** Shows a two-step confirmation flow before deleting user-scoped records. This action cannot be undone. Railway purge (`utils/gdpr_railway_purge.py`) deletes rows keyed to the requester (including invite counts, engagement records, verification tickets they submitted, and FAQ search logs when stored per Discord user), blanks reminder `message` and nulls `created_by`, and nulls the requester's id on shared guild rows (custom commands, settings, automod rules, challenge winners, tickets they claimed, resolved, or archived, ticket metric snapshots, FAQ entries they created). Added statements skip when the table or column is absent. `premium_subs` is retained. AI review opt-out flags from `/ai_preferences` (`user_ai_preferences`) are retained when either flag is off, so objecting to AI review is not reversed; default-enabled rows (both flags on) are removed. The table is skipped if the migration has not been applied. The Innersync id is resolved before `alphapy_discord_links` is deleted (lookup errors are returned, not treated as unlinked); Supabase agent memory is purged via `purge_agent_user_data()` (memory first, then sessions; Discord-id sessions included) and errors are returned to the user with a retry prompt. A confirmation notice (user mention and id only) is posted only to the home guild (`MAIN_GUILD_ID`) log channel.
 
 **Permissions:** Public (self-service)
 

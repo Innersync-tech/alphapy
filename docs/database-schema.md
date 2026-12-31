@@ -189,6 +189,24 @@ Delivery ledger for opt-in Discord check-in DMs (Phase 5A). Added in migration `
 
 ---
 
+### `user_ai_preferences`
+
+Per-Discord-user opt-out flags for two AI review features. Added in migration `028_user_ai_preferences`. Global by Discord snowflake (not per guild). Default when no row exists: both features enabled.
+
+**Columns:**
+- `user_id` (BIGINT, NOT NULL, PRIMARY KEY): Discord snowflake
+- `verification_ai_enabled` (BOOLEAN, NOT NULL, default on): when false, payment-verification screenshots skip Grok vision and go to staff manual review
+- `automod_ai_enabled` (BOOLEAN, NOT NULL, default on): when false, auto-moderation skips only the AI analysis step; rule-based actions still run
+
+**Notes:**
+- Written by `/ai_preferences` (`cogs/ai_preferences.py`); read by verification and automod before any provider call
+- Railway deploys do not run this migration. Until `alembic upgrade head` is applied, lookups treat missing table as the default (both enabled) and the slash command says it is temporarily unavailable
+- Stores only the Discord user ID and two on/off flags
+
+**GDPR:** `/delete_my_data` does **not** delete an opt-out row (any flag false). Deleting it would re-enable AI processing for a user who objected. Default-enabled rows (both flags on) are removed. The statement is skipped when the table is absent (schema-gated). Classified as retained in `utils/gdpr_railway_purge.py` (`RETAINED_USER_LINKS`).
+
+---
+
 ### `invite_tracker`
 
 Per-guild invite leaderboard counts for InviteTracker (`cogs/inviteboard.py`). Not managed by Alembic — the cog creates the table with `CREATE TABLE IF NOT EXISTS` at startup (legacy safeguard, same class as onboarding/verification).
@@ -616,7 +634,7 @@ All pool usage includes connection timeout handling, graceful shutdown, and heal
 
 All schema changes are managed via Alembic migrations. See [Migrations guide](../migrations/) for migration workflow.
 
-**Current Migration Head:** `027_agent_nudge_state`
+**Current Migration Head:** `028_user_ai_preferences`
 
 To view current schema state:
 ```bash

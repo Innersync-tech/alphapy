@@ -43,7 +43,9 @@ DELETE_MY_DATA_CONFIRMATION = (
     "tickets you claimed, resolved, or archived for someone else, ticket metric snapshots, "
     "and FAQ entries you created).\n\n"
     "FAQ search logs linked to your Discord ID are deleted when present. "
-    "Premium subscription records are kept for 7 years as required by Belgian tax law.\n\n"
+    "Premium subscription records are kept for 7 years as required by Belgian tax law. "
+    "AI review opt-out flags from `/ai_preferences` are kept (Discord user ID and two "
+    "on/off flags only) so objecting to AI review is not reversed by this deletion.\n\n"
     "⚠️ **This cannot be undone.** Your Discord account and any Innersync/web account "
     "are **not** affected.\n\n"
     "Are you sure you want to proceed?"
@@ -53,7 +55,7 @@ DELETE_MY_DATA_SUCCESS = (
     "✅ **Your Alphapy data for this Discord account has been deleted.**\n\n"
     "The records listed in the confirmation have been removed or anonymized. "
     "Your Discord account and any Innersync/web account are not affected. "
-    "Premium subscription records are kept. "
+    "Premium subscription records and AI review opt-out flags are kept. "
     "If you have questions, contact support@innersync.tech."
 )
 

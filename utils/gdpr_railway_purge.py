@@ -76,8 +76,12 @@ NULL_USER_COLUMNS: tuple[tuple[str, str], ...] = (
 )
 
 # Declared in schema with a user-link column, but not deleted or nulled here.
+# user_ai_preferences: opt-out flags must survive erasure so objecting to AI
+# review is not reversed. Default-enabled rows (both flags on) are removed
+# in a dedicated statement; rows with any opt-out are kept.
 RETAINED_USER_LINKS: tuple[tuple[str, str], ...] = (
     ("premium_subs", "user_id"),
+    ("user_ai_preferences", "user_id"),
 )
 
 # Added after the original purge list. Skipped when table/column is absent.
@@ -103,6 +107,7 @@ SCHEMA_OPTIONAL_LINKS: frozenset[tuple[str, str]] = frozenset(
         ("ticket_metrics", "triggered_by"),
         ("faq_entries", "created_by"),
         ("faq_search_logs", "user_id"),
+        ("user_ai_preferences", "user_id"),
     }
 )
 
@@ -149,7 +154,9 @@ async def purge_railway_user_data(
 
     Reminders stay as guild schedule rows; ``message`` is cleared and ``created_by``
     is nulled. Custom-command ``response`` text is left intact; only ``created_by``
-    is nulled. ``premium_subs`` is not modified.
+    is nulled. ``premium_subs`` is not modified. ``user_ai_preferences`` opt-out
+    rows (any flag false) are kept so an AI-review objection is not reversed;
+    default-enabled rows are removed. The table is skipped when absent.
     """
     async with acquire_safe(pool) as conn:
         async with conn.transaction():
@@ -216,6 +223,30 @@ async def purge_railway_user_data(
                     user_id,
                 )
                 logger.info("%s: %s from %s (user_id=%s)", log_prefix, result, table, user_id)
+
+            # Keep opt-out rows. Remove only default-enabled records (both flags on).
+            if _skip_optional("user_ai_preferences", "user_id", present):
+                logger.info(
+                    "%s: skipped missing user_ai_preferences.user_id (user_id=%s)",
+                    log_prefix,
+                    user_id,
+                )
+            else:
+                result = await conn.execute(
+                    """
+                    DELETE FROM user_ai_preferences
+                    WHERE user_id = $1
+                      AND verification_ai_enabled
+                      AND automod_ai_enabled
+                    """,
+                    user_id,
+                )
+                logger.info(
+                    "%s: removed default-enabled user_ai_preferences (user_id=%s) %s",
+                    log_prefix,
+                    user_id,
+                    result,
+                )
 
 
 __all__ = [

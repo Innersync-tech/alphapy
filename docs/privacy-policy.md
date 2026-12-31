@@ -77,7 +77,7 @@ For data subjects in the European Economic Area, United Kingdom, or Belgium, we 
 - **Performance of contract** where processing is necessary to perform our agreement with you (e.g. premium subscriptions);
 - **Legal obligation** if we must retain data to comply with tax, regulatory, or court requirements.
 
-You may object to legitimate-interest processing of verification screenshots by Grok and of AI-powered auto-moderation by contacting `support@innersync.tech`. `/delete_my_data` deletes stored records of that processing for your Discord account; it does not stop the Bot from processing future verification screenshots or auto-moderation events while those features remain enabled in the server.
+You may object to legitimate-interest processing of verification screenshots by Grok and of AI-powered auto-moderation via the `/ai_preferences` command or by contacting `support@innersync.tech`. Opting out of verification AI review sends the screenshot to staff for manual review instead of Grok. Opting out of auto-moderation AI skips only the AI analysis step; rule-based auto-moderation (keywords, regex, spam, links, and similar) continues. `/delete_my_data` deletes stored records of that processing for your Discord account but keeps an opt-out record (Discord user ID and two on/off flags) so the objection is not reversed.
 
 ## 5. Sharing and disclosure
 
@@ -103,6 +103,7 @@ Each provider processes data under their own terms and policies. We aim to choos
 - Growth check-in responses are stored for follow-up unless deleted.
 - **`/agent` session turns:** removed when you end the session (`/agent end`) or when that session is removed from App history. There is no 7-day chat TTL.
 - **`/agent` session metadata / opted-in insights:** kept until you delete that history row, reset learning, use `/delete_my_data`, or App GDPR purge — not the same clock as turns.
+- **AI review opt-outs** (`/ai_preferences`): Discord user ID and two on/off flags. Kept until you turn both features back on. `/delete_my_data` keeps an opt-out row so the objection is not reversed.
 - **Prompts sent to Grok / X.AI:** outside our retention clock; we cannot recall a copy already sent to the model provider.
 - Premium subscription records (tier, status, guild assignment) are kept for the duration of active subscriptions plus 7 years for Belgian tax compliance requirements (Belgian Income Tax Code - Wetboek van inkomstenbelastingen). After this period, premium subscription records are automatically anonymized or deleted, unless an ongoing procedure requires otherwise.
 - Audit logs in Discord channels follow Discord’s retention unless you purge them.
@@ -135,7 +136,7 @@ For Belgian users: complaints can also be filed with the Gegevensbeschermingsaut
 
 **Anonymized** (the row stays; your user ID is removed): For reminders you created, the reminder message text is cleared and your user ID is removed; the guild schedule remains. Custom commands you created keep their response text (guild operational config) and only drop your ID. Your ID is also removed from shared guild rows such as settings, automod rules, challenge winners, tickets you claimed, resolved, or archived for someone else, ticket metric snapshots, and FAQ entries you created.
 
-**Retained:** Premium subscription records (tier, status, guild assignment) for 7 years as required by Belgian tax law. Messages posted in Discord channels (including log channels) are not removed by this command. Your Discord account and any Innersync/web account are **not** affected.
+**Retained:** Premium subscription records (tier, status, guild assignment) for 7 years as required by Belgian tax law. AI review opt-out flags from `/ai_preferences` (Discord user ID and two on/off flags only), so objecting to Grok verification review or auto-moderation AI is not reversed by erasure. Messages posted in Discord channels (including log channels) are not removed by this command. Your Discord account and any Innersync/web account are **not** affected.
 
 Discord `/unlink` also deletes Railway copies of App-shared journals and is fail-closed if that purge cannot complete.
 
